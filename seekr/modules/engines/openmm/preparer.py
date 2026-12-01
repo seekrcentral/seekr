@@ -52,7 +52,7 @@ class Openmm_settings_input(engines_structures.Base_engine_settings_input):
                                        validators.gt(0)])
     friction_coefficient: float | None = field(
         default=1.0, validator=validators.optional(validators.instance_of(float)))
-    integrator_type: str = field(default="langevin",
+    integrator_type: str = field(default="langevinmiddle",
                                  converter=base.string_lower,
                                  validator=[validators.instance_of(str),
                                             validators.in_(["langevin", 

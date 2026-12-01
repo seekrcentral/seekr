@@ -27,6 +27,7 @@ import seekr.modules.base as base
 import seekr.modules.structures as structures
 import seekr.modules.engines.base as engines_base
 import seekr.modules.engines.structures as engines_structures
+import seekr.modules.engines.openmm.base as openmm_base
 import seekr.modules.sampling_methods.structures as sampling_methods_structures
 import seekr.modules.collective_variables.structures as collective_variables_structures
 import seekr.modules.scales.molecular_dynamics.runner as md_runner
@@ -191,6 +192,7 @@ class Base_md_openmm_interface:
                              .CV_openmm_interface] | None = None
     _openmm_cv_object: typing.Any | None = None
     _fail_on_save_to_current_anchor_if_outside_milestones: bool = True
+    _force_group_allocator: openmm_base.Force_group_allocator | None = None
 
     # TODO: return a list of names?
     def create_openmm_cv_list(self) -> None:
@@ -246,7 +248,9 @@ class Base_md_openmm_interface:
             if len(freeGroups) == 0:
                 raise RuntimeError('Cannot assign a force group to the OpenMM CV object. '
                                 'The maximum number (32) of the force groups is already used.')
-            openmm_cv_object.setForceGroup(max(freeGroups))
+            
+            group = self._force_group_allocator.reserve("cv_values")
+            openmm_cv_object.setForceGroup(group)
             self._system_obj.addForce(openmm_cv_object)
             self._simulation_obj.context.reinitialize(preserveState=True)
             return None
@@ -582,6 +586,16 @@ class Base_md_openmm_interface:
         # Generally, this will be true for all sampling methods except, for example,
         # MMVT.
         return True
+
+    def assign_force_groups(
+            self,
+            force_group_allocator: openmm_base.Force_group_allocator
+            ) -> None:
+        """
+        Assign force groups to the sampling method.
+        """
+        self._force_group_allocator = force_group_allocator
+        return
             
 
 @define
@@ -602,6 +616,7 @@ class Conventional_md_openmm_interface(Base_md_openmm_interface):
                              .CV_openmm_interface] | None = None
     _openmm_cv_object: typing.Any | None = None
     _fail_on_save_to_current_anchor_if_outside_milestones: bool = True
+    _force_group_allocator: openmm_base.Force_group_allocator | None = None
     _barostat: openmm.Force | None = None
 
     def pre_simulation_preparations(
@@ -719,6 +734,7 @@ class Metadynamics_md_openmm_interface(Base_md_openmm_interface):
                              .CV_openmm_interface] | None = None
     _openmm_cv_object: typing.Any | None = None
     _fail_on_save_to_current_anchor_if_outside_milestones: bool = True
+    _force_group_allocator: openmm_base.Force_group_allocator | None = None
     _metadynamics_obj: openmm_app.Metadynamics | None = None
     _current_alpha: int | None = None
     _running_directory: str | None = None
@@ -888,6 +904,7 @@ class Steered_md_openmm_interface(Base_md_openmm_interface):
                              .CV_openmm_interface] | None = None
     _openmm_cv_object: openmm.CustomCVForce | None = None
     _fail_on_save_to_current_anchor_if_outside_milestones: bool = True
+    _force_group_allocator: openmm_base.Force_group_allocator | None = None
 
     _current_alpha: int | None = None
     #_directory: str | None = None
@@ -946,7 +963,9 @@ class Steered_md_openmm_interface(Base_md_openmm_interface):
         if len(freeGroups) == 0:
             raise RuntimeError('Cannot assign a force group to the steered MD stage. '
                             'The maximum number (32) of the force groups is already used.')
-        self._openmm_cv_object.setForceGroup(max(freeGroups))
+        
+        group = self._force_group_allocator.reserve("smd")
+        self._openmm_cv_object.setForceGroup(group)
         system.addForce(self._openmm_cv_object)
         self._openmm_cv_list.append(self._openmm_cv_object)
 
@@ -1246,6 +1265,7 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
                              .CV_openmm_interface] | None = None
     _openmm_cv_object: typing.Any | None = None
     _fail_on_save_to_current_anchor_if_outside_milestones: bool = True
+    _force_group_allocator: openmm_base.Force_group_allocator | None = None
     _anchor_obj: structures.Anchor | None = None
 
     def add_global_variables_integrator(
@@ -1326,9 +1346,10 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
         #integrator.addComputePerDof("old_v", "v")
         anchor = self._anchor_obj
         assert anchor is not None
+        group = self._force_group_allocator.reserve("mmvt_boundary")
         # Check to make sure no encounter on first step.
         integrator.beginIfBlock("step_count = 0")
-        integrator.beginIfBlock("energy1 > 0")
+        integrator.beginIfBlock(f"energy{group} > 0")
         integrator.addComputeGlobal("encounter_this_step", "1")
         integrator.addComputeGlobal("first_step_encounter", "1")
         integrator.endBlock()
@@ -1349,8 +1370,9 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
             "The integrator must be a CustomIntegrator for MMVT."
         anchor = self._anchor_obj
         assert anchor is not None
+        group = self._force_group_allocator.reserve("mmvt_boundary")
         integrator.addComputeGlobal("encounter_this_step", "0")
-        integrator.addComputeGlobal("bitvar", "energy1")
+        integrator.addComputeGlobal("bitvar", f"energy{group}")
         
         for j, milestone in enumerate(anchor.milestones):
             i = len(anchor.milestones) - (j + 1)
@@ -1481,7 +1503,8 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
             boundary_force = cv_interface.make_boundary_force(full_expr)
             cv_interface.add_boundary_groups_and_variables(
                 boundary_force, variables)
-            boundary_force.setForceGroup(1)
+            group = self._force_group_allocator.reserve("mmvt_boundary")
+            boundary_force.setForceGroup(group)
             system.addForce(boundary_force)
             
         else: # num_cvs > 1
@@ -1537,7 +1560,9 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
             for bitcode_expr, bitcode in bitcode_expr_dict.items():
                 openmm_cv_object.addGlobalParameter(bitcode_expr, bitcode)
 
-            openmm_cv_object.setForceGroup(1)
+            
+            group = self._force_group_allocator.reserve("mmvt_boundary")
+            openmm_cv_object.setForceGroup(group)
             system.addForce(openmm_cv_object)
             
         assert self._simulation_obj is not None

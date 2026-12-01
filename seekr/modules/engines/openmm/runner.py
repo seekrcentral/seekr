@@ -350,8 +350,10 @@ class Runner_openmm():
                 + "." + reporter_ext
             reporter_interface.add_sampling_method_interface(self.sampling_method_interface)
             reporter_interface.add_reporter_to_simulation(
-                simulation=simulation, filename=reporter_filename, 
-                toy_mode=self.model.using_toy())
+                simulation=simulation, 
+                filename=reporter_filename, 
+                toy_mode=self.model.using_toy(),
+                force_group_allocator=self.sim_openmm.force_group_allocator)
         #lock_filename = os.path.join(
         #    self.running_directory, "LOCK")
         lock_filename = os.path.join(

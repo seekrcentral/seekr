@@ -11,6 +11,8 @@ import sys
 import re
 import glob
 import json
+import time
+import math
 import typing
 import importlib
 
@@ -28,6 +30,15 @@ import seekr.modules.reporters.structures as reporters_structures
 if typing.TYPE_CHECKING:
     import seekr.modules.sampling_methods.openmm_interface as sampl_meth_omm_int
 
+try:
+    import bz2
+    have_bz2 = True
+except: have_bz2 = False
+
+try:
+    import gzip
+    have_gzip = True
+except: have_gzip = False
 
 def _openmm_box_to_array(box_vectors) -> np.ndarray | None:
     """
@@ -398,6 +409,446 @@ class Force_reporter_openmm_interface(Base_reporter_openmm_interface):
         self._sampling_method_interface = sampling_method_interface
         return
 
+class DetailedStateDataReporter(object):
+    """DetailedStateDataReporter outputs information about a simulation, 
+    such as energy and temperature, to a file.
+
+    To use it, create a StateDataReporter, then add it to the Simulation's 
+    list of reporters.  The set of data to write is configurable using boolean 
+    flags passed to the constructor.  By default the data is written in 
+    comma-separated-value (CSV) format, but you can specify a different 
+    separator to use.
+    """
+
+    def __init__(self, file, reportInterval, step=False, time=False, 
+                 potentialEnergy=False, kineticEnergy=False, totalEnergy=False, 
+                 temperature=False, volume=False, density=False, progress=False, 
+                 remainingTime=False, speed=False, elapsedTime=False, 
+                 bondEnergy=False, angleEnergy=False, dihedralEnergy=False,
+                 nonbondedEnergy=False, xy_area=False, membrane_atom_indices=None,
+                 separator=',', systemMass=None, totalSteps=None, append=False,
+                 component_groups: dict[str, int] = {}):
+        """Create a DetailedStateDataReporter.
+
+        Parameters
+        ----------
+        file : string or file
+            The file to write to, specified as a file name or file object
+        reportInterval : int
+            The interval (in time steps) at which to write frames
+        step : bool=False
+            Whether to write the current step index to the file
+        time : bool=False
+            Whether to write the current time to the file
+        potentialEnergy : bool=False
+            Whether to write the potential energy to the file
+        kineticEnergy : bool=False
+            Whether to write the kinetic energy to the file
+        totalEnergy : bool=False
+            Whether to write the total energy to the file
+        temperature : bool=False
+            Whether to write the instantaneous temperature to the file
+        volume : bool=False
+            Whether to write the periodic box volume to the file
+        density : bool=False
+            Whether to write the system density to the file
+        progress : bool=False
+            Whether to write current progress (percent completion) to the file.
+            If this is True, you must also specify totalSteps.
+        remainingTime : bool=False
+            Whether to write an estimate of the remaining clock time until
+            completion to the file.  If this is True, you must also specify
+            totalSteps.
+        speed : bool=False
+            Whether to write an estimate of the simulation speed in ns/day to
+            the file
+        elapsedTime : bool=False
+            Whether to write the elapsed time of the simulation in seconds to
+            the file.
+        bondEnergy : bool=False
+            Whether to write the bond energy to the file.
+        angleEnergy : bool=False
+            Whether to write the angle energy to the file.
+        dihedralEnergy : bool=False
+            Whether to write the dihedral energy to the file.
+        nonbondedEnergy : bool=False
+            Whether to write the nonbonded energy to the file.
+        xy_area : bool=False
+            Whether to write the area of the xy plane to the file.
+        membrane_atom_indices : list[int]=None
+            The indices of the phosphorus atoms to use for the membrane thickness 
+            calculation. If None, membrane thickness will not be reported.
+        separator : string=','
+            The separator to use between columns in the file
+        systemMass : mass=None
+            The total mass to use for the system when reporting density.  If
+            this is None (the default), the system mass is computed by summing
+            the masses of all particles.  This parameter is useful when the
+            particle masses do not reflect their actual physical mass, such as
+            when some particles have had their masses set to 0 to immobilize
+            them.
+        totalSteps : int=None
+            The total number of steps that will be included in the simulation.
+            This is required if either progress or remainingTime is set to True,
+            and defines how many steps will indicate 100% completion.
+        append : bool=False
+            If true, append to an existing file.  This has two effects.  First,
+            the file is opened in append mode.  Second, the header line is not
+            written, since there is assumed to already be a header line at the
+            start of the file.
+        component_groups : dict[str, int] = {}
+            The force groups to use for the reporter bond, angle, dihedral, and 
+            nonbonded energies.
+        """
+        self._reportInterval = reportInterval
+        self._openedFile = isinstance(file, str)
+        if (progress or remainingTime) and totalSteps is None:
+            raise ValueError("Reporting progress or remaining time requires total "\
+                "steps to be specified")
+        if self._openedFile:
+            # Detect the desired compression scheme from the filename extension
+            # and open all files unbuffered
+            if file.endswith(".gz"):
+                if not have_gzip:
+                    raise RuntimeError("Cannot write .gz file because Python "\
+                        "could not import gzip library")
+                if append:
+                    raise ValueError("Appending is not supported when writing "\
+                        "to a compressed file")
+                self._out = gzip.GzipFile(fileobj=open(file, "wb", 0))
+            elif file.endswith(".bz2"):
+                if not have_bz2:
+                    raise RuntimeError("Cannot write .bz2 file because Python "\
+                        "could not import bz2 library")
+                if append:
+                    raise ValueError("Appending is not supported when writing "\
+                        "to a compressed file")
+                self._out = bz2.BZ2File(file, "w", 0)
+            else:
+                self._out = open(file, "a" if append else "w")
+        else:
+            self._out = file
+        self._step = step
+        self._time = time
+        self._potentialEnergy = potentialEnergy
+        self._kineticEnergy = kineticEnergy
+        self._totalEnergy = totalEnergy
+        self._temperature = temperature
+        self._volume = volume
+        self._density = density
+        self._progress = progress
+        self._remainingTime = remainingTime
+        self._speed = speed
+        self._elapsedTime = elapsedTime
+        self._bondEnergy = bondEnergy
+        self._angleEnergy = angleEnergy
+        self._dihedralEnergy = dihedralEnergy
+        self._nonbondedEnergy = nonbondedEnergy
+        self._xy_area = xy_area
+        self._membrane_atom_indices = membrane_atom_indices
+        self._separator = separator
+        self._totalMass = systemMass
+        self._totalSteps = totalSteps
+        self._append = append
+        self._component_groups = component_groups
+        self._hasInitialized = False
+        self._needsPositions = False
+        self._needsVelocities = False
+        self._needsForces = False
+        self._needEnergy = potentialEnergy or kineticEnergy or totalEnergy or temperature
+        self._includes = ['energy'] if self._needEnergy else []
+        if self._membrane_atom_indices:
+            self._includes.append('positions')
+
+    def describeNextReport(self, simulation):
+        """Get information about the next report this object will generate.
+
+        Parameters
+        ----------
+        simulation : Simulation
+            The Simulation to generate a report for
+
+        Returns
+        -------
+        dict
+            A dictionary describing the required information for the next report
+        """
+        steps = self._reportInterval - simulation.currentStep%self._reportInterval
+        return {'steps':steps, 'periodic':None, 'include':self._includes}
+
+    def report(self, simulation, state):
+        """Generate a report.
+
+        Parameters
+        ----------
+        simulation : Simulation
+            The Simulation to generate a report for
+        state : State
+            The current state of the simulation
+        """
+        if not self._hasInitialized:
+            self._initializeConstants(simulation)
+            headers = self._constructHeaders()
+            if not self._append:
+                print('#"%s"' % ('"'+self._separator+'"').join(headers), file=self._out)
+            try:
+                self._out.flush()
+            except AttributeError:
+                pass
+            self._initialClockTime = time.time()
+            self._initialSimulationTime = state.getTime()
+            self._initialSteps = simulation.currentStep
+            self._hasInitialized = True
+
+        # Check for errors.
+        self._checkForErrors(simulation, state)
+
+        # Query for the values
+        values = self._constructReportValues(simulation, state)
+
+        # Write the values.
+        print(self._separator.join(str(v) for v in values), file=self._out)
+        try:
+            self._out.flush()
+        except AttributeError:
+            pass
+
+    def _constructReportValues(self, simulation, state):
+        """Query the simulation for the current state of our observables of interest.
+
+        Parameters
+        ----------
+        simulation : Simulation
+            The Simulation to generate a report for
+        state : State
+            The current state of the simulation
+
+        Returns
+        -------
+        A list of values summarizing the current state of
+        the simulation, to be printed or saved. Each element in the list
+        corresponds to one of the columns in the resulting CSV file.
+        """
+        values = []
+        box = state.getPeriodicBoxVectors()
+        if self._volume or self._density:
+            volume = state.getPeriodicBoxVolume()
+        clockTime = time.time()
+        energies = {}
+        if self._bondEnergy or self._angleEnergy or self._dihedralEnergy \
+                or self._nonbondedEnergy:
+            for i, name in enumerate(
+                    ['Bond', 'Angle', 'Dihedral', 'Nonbonded']):
+                try:
+                    group = self._component_groups.get(name.lower())
+                    if group is None:
+                        energies[name] = 0.0
+                        continue
+                    energy = simulation.context.getState(
+                        getEnergy=True, groups={group}).getPotentialEnergy()
+                    energies[name] = energy.value_in_unit(
+                        unit.kilojoules_per_mole)
+                except:
+                    energies[name] = 0.0
+        if self._progress:
+            values.append('%.1f%%' % (100.0*simulation.currentStep/self._totalSteps))
+        if self._step:
+            values.append(simulation.currentStep)
+        if self._time:
+            values.append(state.getTime().value_in_unit(unit.picosecond))
+        if self._potentialEnergy:
+            values.append(state.getPotentialEnergy().value_in_unit(unit.kilojoules_per_mole))
+        if self._kineticEnergy:
+            values.append(state.getKineticEnergy().value_in_unit(unit.kilojoules_per_mole))
+        if self._totalEnergy:
+            values.append((state.getKineticEnergy()+state.getPotentialEnergy()).value_in_unit(unit.kilojoules_per_mole))
+        if self._temperature:
+            integrator = simulation.context.getIntegrator()
+            if hasattr(integrator, 'computeSystemTemperature'):
+                values.append(integrator.computeSystemTemperature().value_in_unit(unit.kelvin))
+            else:
+                values.append((2*state.getKineticEnergy()/(self._dof*unit.MOLAR_GAS_CONSTANT_R)).value_in_unit(unit.kelvin))
+        if self._volume:
+            values.append(volume.value_in_unit(unit.nanometer**3))
+        if self._density:
+            values.append((self._totalMass/volume).value_in_unit(unit.gram/unit.item/unit.milliliter))
+        if self._speed:
+            elapsedDays = (clockTime-self._initialClockTime)/86400.0
+            elapsedNs = (state.getTime()-self._initialSimulationTime).value_in_unit(unit.nanosecond)
+            if elapsedDays > 0.0:
+                values.append('%.3g' % (elapsedNs/elapsedDays))
+            else:
+                values.append('--')
+        if self._elapsedTime:
+            values.append(time.time() - self._initialClockTime)
+        if self._remainingTime:
+            elapsedSeconds = clockTime-self._initialClockTime
+            elapsedSteps = simulation.currentStep-self._initialSteps
+            if elapsedSteps == 0:
+                value = '--'
+            else:
+                estimatedTotalSeconds = (self._totalSteps-self._initialSteps)*elapsedSeconds/elapsedSteps
+                remainingSeconds = int(estimatedTotalSeconds-elapsedSeconds)
+                remainingDays = remainingSeconds//86400
+                remainingSeconds -= remainingDays*86400
+                remainingHours = remainingSeconds//3600
+                remainingSeconds -= remainingHours*3600
+                remainingMinutes = remainingSeconds//60
+                remainingSeconds -= remainingMinutes*60
+                if remainingDays > 0:
+                    value = "%d:%d:%02d:%02d" % (remainingDays, remainingHours, remainingMinutes, remainingSeconds)
+                elif remainingHours > 0:
+                    value = "%d:%02d:%02d" % (remainingHours, remainingMinutes, remainingSeconds)
+                elif remainingMinutes > 0:
+                    value = "%d:%02d" % (remainingMinutes, remainingSeconds)
+                else:
+                    value = "0:%02d" % remainingSeconds
+            values.append(value)
+        if self._bondEnergy:
+            values.append(energies['Bond'])
+        if self._angleEnergy:
+            values.append(energies['Angle'])
+        if self._dihedralEnergy:
+            values.append(energies['Dihedral'])
+        if self._nonbondedEnergy:
+            values.append(energies['Nonbonded'])
+        if self._xy_area:
+            try:
+                if box is not None:
+                    # Calculate XY area using cross product to handle sheared boxes
+                    vec_x = np.array([box[0][0].value_in_unit(unit.nanometer),
+                                    box[0][1].value_in_unit(unit.nanometer),
+                                    box[0][2].value_in_unit(unit.nanometer)])
+                    vec_y = np.array([box[1][0].value_in_unit(unit.nanometer),
+                                    box[1][1].value_in_unit(unit.nanometer),
+                                    box[1][2].value_in_unit(unit.nanometer)])
+                    cross_product = np.cross(vec_x, vec_y)
+                    xy_area = np.linalg.norm(cross_product)
+                else:
+                    xy_area = 0.0
+            except:
+                xy_area = 0.0
+            values.append(xy_area)
+        if self._membrane_atom_indices:
+            bilayer_thickness = 0.0
+            if self._membrane_atom_indices is not None \
+                    and len(self._membrane_atom_indices) > 0:
+                try:
+                    positions = state.getPositions(asNumpy=True)\
+                        .value_in_unit(unit.nanometer)
+                    p_z_coords = positions[self._membrane_atom_indices, 2]
+                    
+                    if len(p_z_coords) >= 2:
+                        # Compute overall P COM z-coordinate
+                        p_com_z = np.mean(p_z_coords)
+                        
+                        # Split into upper and lower leaflets
+                        upper_leaflet_z = p_z_coords[p_z_coords > p_com_z]
+                        lower_leaflet_z = p_z_coords[p_z_coords < p_com_z]
+                        
+                        # Calculate thickness if both leaflets have atoms
+                        if len(upper_leaflet_z) > 0 and len(lower_leaflet_z) > 0:
+                            upper_com_z = np.mean(upper_leaflet_z)
+                            lower_com_z = np.mean(lower_leaflet_z)
+                            bilayer_thickness = abs(upper_com_z - lower_com_z)
+                except Exception as e:
+                    bilayer_thickness = 0.0
+            values.append(bilayer_thickness)
+        return values
+
+    def _initializeConstants(self, simulation):
+        """Initialize a set of constants required for the reports
+
+        Parameters
+        - simulation (Simulation) The simulation to generate a report for
+        """
+        system = simulation.system
+        if self._temperature:
+            # Compute the number of degrees of freedom.
+            dof = 0
+            for i in range(system.getNumParticles()):
+                if system.getParticleMass(i) > 0*unit.dalton:
+                    dof += 3
+            for i in range(system.getNumConstraints()):
+                p1, p2, distance = system.getConstraintParameters(i)
+                if system.getParticleMass(p1) > 0*unit.dalton \
+                        or system.getParticleMass(p2) > 0*unit.dalton:
+                    dof -= 1
+            if any(type(system.getForce(i)) == openmm.CMMotionRemover \
+                    for i in range(system.getNumForces())):
+                dof -= 3
+            self._dof = dof
+        if self._density:
+            if self._totalMass is None:
+                # Compute the total system mass.
+                self._totalMass = 0*unit.dalton
+                for i in range(system.getNumParticles()):
+                    self._totalMass += system.getParticleMass(i)
+            elif not unit.is_quantity(self._totalMass):
+                self._totalMass = self._totalMass*unit.dalton
+
+    def _constructHeaders(self):
+        """Construct the headers for the CSV output
+
+        Returns: a list of strings giving the title of each observable being reported on.
+        """
+        headers = []
+        if self._progress:
+            headers.append('Progress (%)')
+        if self._step:
+            headers.append('Step')
+        if self._time:
+            headers.append('Time (ps)')
+        if self._potentialEnergy:
+            headers.append('Potential Energy (kJ/mole)')
+        if self._kineticEnergy:
+            headers.append('Kinetic Energy (kJ/mole)')
+        if self._totalEnergy:
+            headers.append('Total Energy (kJ/mole)')
+        if self._temperature:
+            headers.append('Temperature (K)')
+        if self._volume:
+            headers.append('Box Volume (nm^3)')
+        if self._density:
+            headers.append('Density (g/mL)')
+        if self._speed:
+            headers.append('Speed (ns/day)')
+        if self._elapsedTime:
+            headers.append('Elapsed Time (s)')
+        if self._remainingTime:
+            headers.append('Time Remaining')
+        if self._bondEnergy:
+            headers.append('Bond Energy (kJ/mole)')
+        if self._angleEnergy:
+            headers.append('Angle Energy (kJ/mole)')
+        if self._dihedralEnergy:
+            headers.append('Dihedral Energy (kJ/mole)')
+        if self._nonbondedEnergy:
+            headers.append('Nonbonded Energy (kJ/mole)')
+        if self._xy_area:
+            headers.append('XY Area (nm^2)')
+        if self._membrane_atom_indices:
+            headers.append('Bilayer Thickness (nm)')
+        return headers
+
+    def _checkForErrors(self, simulation, state):
+        """Check for errors in the current state of the simulation
+
+        Parameters
+         - simulation (Simulation) The Simulation to generate a report for
+         - state (State) The current state of the simulation
+        """
+        if self._needEnergy:
+            energy = (state.getKineticEnergy()+state.getPotentialEnergy()).value_in_unit(unit.kilojoules_per_mole)
+            if math.isnan(energy):
+                raise ValueError('Energy is NaN.  For more information, see https://github.com/openmm/openmm/wiki/Frequently-Asked-Questions#nan')
+            if math.isinf(energy):
+                raise ValueError('Energy is infinite.  For more information, see https://github.com/openmm/openmm/wiki/Frequently-Asked-Questions#nan')
+
+    def __del__(self):
+        if self._openedFile:
+            self._out.close()
+
 @define
 class State_reporter_openmm_interface(Base_reporter_openmm_interface):
     """
@@ -418,7 +869,14 @@ class State_reporter_openmm_interface(Base_reporter_openmm_interface):
             filename = sys.stdout
         else:
             filename = kwargs["filename"]
-        openmm_reporter = openmm_app.StateDataReporter(
+        component_groups: dict[str, int] = {}
+        if (self._reporter.bond_energy or self._reporter.angle_energy 
+                or self._reporter.dihedral_energy or self._reporter.nonbonded_energy):
+            component_groups = kwargs["force_group_allocator"]\
+                .assign_energy_components()
+            simulation.context.reinitialize(preserveState=True)
+
+        openmm_reporter = DetailedStateDataReporter(
             file=filename, reportInterval=self._reporter.interval, append=False,
             step=self._reporter.step, time=self._reporter.time,
             potentialEnergy=self._reporter.potential_energy,
@@ -428,7 +886,14 @@ class State_reporter_openmm_interface(Base_reporter_openmm_interface):
             volume=self._reporter.volume,
             density=self._reporter.density,
             speed=self._reporter.speed,
-            elapsedTime=self._reporter.elapsed_time)
+            elapsedTime=self._reporter.elapsed_time,
+            bondEnergy=self._reporter.bond_energy,
+            angleEnergy=self._reporter.angle_energy,
+            dihedralEnergy=self._reporter.dihedral_energy,
+            nonbondedEnergy=self._reporter.nonbonded_energy,
+            xy_area=self._reporter.xy_area,
+            membrane_atom_indices=self._reporter.membrane_atom_indices,
+            component_groups=component_groups)
         simulation.reporters.append(openmm_reporter)
         return
     

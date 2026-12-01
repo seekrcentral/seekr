@@ -191,7 +191,39 @@ class State_reporter_input(Base_reporter_input):
     interval: int = field(default=1000,
                           validator=[validators.instance_of(int),
                                      validators.gt(0)])
-    
+    step: bool = field(default=True,
+                      validator=validators.instance_of(bool))
+    time: bool = field(default=False,
+                      validator=validators.instance_of(bool))
+    potential_energy: bool = field(default=True,
+                      validator=validators.instance_of(bool))
+    kinetic_energy: bool = field(default=False,
+                      validator=validators.instance_of(bool))
+    total_energy: bool = field(default=False,
+                      validator=validators.instance_of(bool))
+    temperature: bool = field(default=True,
+                      validator=validators.instance_of(bool))
+    volume: bool = field(default=True,
+                        validator=validators.instance_of(bool))
+    density: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    speed: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    elapsed_time: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    bond_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    angle_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    dihedral_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    nonbonded_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    xy_area: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    membrane_selection: str | None = field(default=None,
+                        validator=validators.optional(validators.instance_of(str)))
+
     def make_reporter(
             self,
             unpartitioned_settings: engines_preparer.MD_unpartitioned_settings_input
@@ -203,6 +235,27 @@ class State_reporter_input(Base_reporter_input):
         reporter.name = self.name
         reporter.to_stdout = self.to_stdout
         reporter.interval = self.interval
+        reporter.step = self.step
+        reporter.time = self.time
+        reporter.potential_energy = self.potential_energy
+        reporter.kinetic_energy = self.kinetic_energy
+        reporter.total_energy = self.total_energy
+        reporter.temperature = self.temperature
+        reporter.volume = self.volume
+        reporter.density = self.density
+        reporter.speed = self.speed
+        reporter.elapsed_time = self.elapsed_time
+        reporter.bond_energy = self.bond_energy
+        reporter.angle_energy = self.angle_energy
+        reporter.dihedral_energy = self.dihedral_energy
+        reporter.nonbonded_energy = self.nonbonded_energy
+        reporter.xy_area = self.xy_area
+        if self.membrane_selection is not None:
+            reporter.membrane_atom_indices = sorted(set(
+                unpartitioned_settings.get_atom_indices_by_selection_name(
+                    self.membrane_selection)))
+        else:
+            reporter.membrane_atom_indices = None
         return reporter
     
 @define

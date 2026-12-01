@@ -156,6 +156,22 @@ class State_reporter(Base_reporter):
                         validator=validators.instance_of(bool))
     elapsed_time: bool = field(default=False,
                         validator=validators.instance_of(bool))
+    bond_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    angle_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    dihedral_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    nonbonded_energy: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    xy_area: bool = field(default=False,
+                        validator=validators.instance_of(bool))
+    membrane_atom_indices: typing.Optional[typing.List[int]] = field(
+        default=None,
+        validator=validators.optional(
+            validators.deep_iterable(
+                member_validator=validators.instance_of(int),
+                iterable_validator=validators.instance_of(list))))
     
     def get_reporter_extension(self) -> str:
         """

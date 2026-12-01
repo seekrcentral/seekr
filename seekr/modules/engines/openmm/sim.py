@@ -639,6 +639,11 @@ class Sim_openmm:
         will be parsed by the analysis software.
 
     system : The OpenMM system object for this simulation.
+
+    force_group_allocator : openmm_base.Force_group_allocator
+        The Force_group_allocator object for this simulation. This object
+        is used to assign force groups to the different objects in the
+        simulation, including sampling methods, reporters, and CVs.
     
     integrator : the OpenMM integrator object for this simulation.
     
@@ -659,6 +664,7 @@ class Sim_openmm:
         self.timestep = None
         self.box_vectors = None
         self.system = None
+        self.force_group_allocator = None
         self.topology = None
         self.integrator = None
         self.simulation = None
@@ -721,6 +727,7 @@ class Sim_openmm:
             anchor = md_engine.unpartitioned_settings
         else:
             anchor = model.anchors[anchor_index]
+        sampling_method_interface.assign_force_groups(self.force_group_allocator)
         integrator_settings = md_engine.integrator_settings
         if timestep is None:
             timestep = model.get_timestep_by_type("molecular_dynamics")
@@ -1205,6 +1212,7 @@ def create_sim_openmm(
             model, positions_directory, positions_basename, 
             md_parameters_directory, md_parameters_topology, use_cuPotential)
     sim_openmm.system = system
+    sim_openmm.force_group_allocator = openmm_base.Force_group_allocator(system)
     sim_openmm.topology = topology
     sim_openmm.box_vectors = box_vectors
     if model.using_toy():
