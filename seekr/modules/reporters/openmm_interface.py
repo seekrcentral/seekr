@@ -207,22 +207,25 @@ class _ArrayTrajectoryReporter:
                     openmm_app.PDBFile.writeFile(topology, zeros, fh)
                 self._topology_written = True
         return topology, unit.Quantity(arr, unit.nanometer)
-    def _write(self, simulation, raw_values):
+
+    def _write(self, simulation, raw_values, periodic_box_vectors=None):
         topology, values = self._frame(simulation, raw_values)
         if self._extension == "dcd":
             if self._traj is None:
                 self._traj = openmm_app.DCDFile(
                     self._out, topology, simulation.integrator.getStepSize(),
                     simulation.currentStep, self._reportInterval, self._append)
-            self._traj.writeModel(values)
+            self._traj.writeModel(values, periodic_box_vectors)
         elif self._extension == "xtc":
             if self._traj is None:
                 self._traj = openmm_app.XTCFile(
                     self._file_path, topology,
                     simulation.integrator.getStepSize(),
                     simulation.currentStep, self._reportInterval, self._append)
-            self._traj.writeModel(values)
+            self._traj.writeModel(values, periodic_box_vectors)
         else:
+            if periodic_box_vectors is not None:
+                topology.setPeriodicBoxVectors(periodic_box_vectors)
             if self._nextModel == 0:
                 openmm_app.PDBFile.writeHeader(topology, self._out)
                 self._topology = topology
@@ -230,6 +233,7 @@ class _ArrayTrajectoryReporter:
             openmm_app.PDBFile.writeModel(
                 topology, values, self._out, self._nextModel)
             self._out.flush()
+
     def __del__(self):
         if self._extension == "pdb" and self._topology is not None:
             openmm_app.PDBFile.writeFooter(self._topology, self._out)
@@ -247,7 +251,10 @@ class PositionOpenMMReporter(_ArrayTrajectoryReporter):
             atomSubset=atomSubset, make_topology=make_topology,
             enforcePeriodicBox=enforcePeriodicBox)
     def report(self, simulation, state):
-        self._write(simulation, state.getPositions(asNumpy=True))
+        self._write(
+            simulation, 
+            state.getPositions(asNumpy=True),
+            state.getPeriodicBoxVectors())
 
 @define
 class Position_reporter_openmm_interface(Base_reporter_openmm_interface):
@@ -308,7 +315,10 @@ class VelocityOpenMMReporter(_ArrayTrajectoryReporter):
             include="velocities", append=append, extension=extension,
             atomSubset=atomSubset, make_topology=make_topology)
     def report(self, simulation, state):
-        self._write(simulation, state.getVelocities(asNumpy=True))
+        self._write(
+            simulation, 
+            state.getVelocities(asNumpy=True),
+            state.getPeriodicBoxVectors())
 
 @define
 class Velocity_reporter_openmm_interface(Base_reporter_openmm_interface):
@@ -363,7 +373,10 @@ class ForceOpenMMReporter(_ArrayTrajectoryReporter):
             include="forces", append=append, extension=extension,
             atomSubset=atomSubset, make_topology=make_topology)
     def report(self, simulation, state):
-        self._write(simulation, state.getForces(asNumpy=True))
+        self._write(
+            simulation, 
+            state.getForces(asNumpy=True),
+            state.getPeriodicBoxVectors())
 
 @define
 class Force_reporter_openmm_interface(Base_reporter_openmm_interface):
