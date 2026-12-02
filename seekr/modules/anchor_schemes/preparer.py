@@ -92,8 +92,8 @@ def make_milestone_between_two_voronoi_cell_anchors(
         milestone2.alias_index = len(neighbor_anchor.milestones)+1
         milestone2.variables = {"k": -1.0}
         for i, cv_index in enumerate(cv_indices):
-            me_key = f"me_{i}"
-            neighbor_key = f"neighbor_{i}"
+            me_key = f"me_{cv_index}"
+            neighbor_key = f"neighbor_{cv_index}"
             variable_key = f"value_{cv_index}"
             me_value = anchor.variables[variable_key]
             neighbor_value = neighbor_anchor.variables[variable_key]

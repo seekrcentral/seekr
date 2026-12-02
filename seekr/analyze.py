@@ -81,7 +81,8 @@ def analyze_all(
             model, stage_index=stage_index, skip_checks=skip_checks,
             stage_extra_arguments=stage_extra_arguments
         )
-        if (analysis is not None) and (not stage_extra_arguments["only_extract_data"]):
+        if (analysis is not None) \
+                and (not stage_extra_arguments.get("only_extract_data", False)):
             stage_results = analysis.print_results(print_json)
             analysis.make_image_directory(analyzer_base.DEFAULT_IMAGE_DIR)
             stage_plots = analysis.save_plots(analyzer_base.DEFAULT_IMAGE_DIR, silent=print_json)

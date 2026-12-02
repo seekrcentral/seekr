@@ -69,7 +69,7 @@ def _mock_model(tmp_path, ref_traj):
     )
     mock_model = MagicMock()
     mock_model.directory = str(tmp_path)
-    mock_model.md_engine = mock_engine
+    mock_model.get_engine_by_scale_type.return_value = mock_engine
     return mock_model
 
 

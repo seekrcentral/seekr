@@ -1508,6 +1508,56 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
             system.addForce(boundary_force)
             
         else: # num_cvs > 1
+            cv_dict: dict[str, typing.Any] = {}
+            for i, cv_index in enumerate(anchor_cv_indices):
+                cv_interface = self._cv_interface_list[cv_index]
+                cv_force = cv_interface.make_cv_force()
+                cv_interface.add_cv_groups_and_variables(cv_force)
+                cv_dict[f"cv_{cv_index}"] = cv_force
+
+            bitcode_expr_dict: dict[str, int] = {}
+            me_dict: dict[str, float] = {}
+            neighbor_dict: dict[str, float] = {}
+            milestone_expr_list = []
+            for i, milestone in enumerate(anchor.milestones):
+                alias_index_i = milestone.alias_index
+                bitcode_expr = f"bitcode_{alias_index_i}"
+                bitcode = 2**(alias_index_i-1)
+                bitcode_expr_dict[bitcode_expr] = bitcode
+                dimension_expr_list = []
+                for variable in milestone.variables:
+                    if not variable.startswith("me"):
+                        continue
+                    #cv_index = int(variable.split("_")[1])
+                    local_index = int(variable.split("_")[1])
+                    cv_index = anchor_cv_indices[local_index]
+                    cv_interface = self._cv_interface_list[cv_index]
+                    assert cv_interface is not None, \
+                        f"An interface was not found for cv {cv_index}"
+                    cv_name = f"cv_{cv_index}"
+                    me_variable_name = f"me_{local_index}"
+                    neighbor_variable_name = f"neighbor_{local_index}"
+                    me_key_name = f"me_cv_{cv_index}_milestone_{alias_index_i}"
+                    neighbor_key_name = f"neighbor_cv_{cv_index}_milestone_{alias_index_i}"
+                    me_dict[me_key_name] = milestone.variables[me_variable_name]
+                    neighbor_dict[neighbor_key_name] = milestone.variables[neighbor_variable_name]
+                    dimension_expr = f"({me_key_name} - {cv_name})^2 - ({neighbor_key_name} - {cv_name})^2"
+                    dimension_expr_list.append(dimension_expr)
+                milestone_expr = f"{bitcode_expr}*step(" + " + ".join(dimension_expr_list) + ")"
+                milestone_expr_list.append(milestone_expr)
+
+            full_expr = " + ".join(milestone_expr_list)
+            openmm_cv_object = openmm.CustomCVForce(full_expr)
+            
+            for bitcode_expr, bitcode in bitcode_expr_dict.items():
+                openmm_cv_object.addGlobalParameter(bitcode_expr, bitcode)
+            for cv_key_name, cv_force in cv_dict.items():
+                openmm_cv_object.addCollectiveVariable(cv_key_name, cv_force)
+            for me_key_name, me_value in me_dict.items():
+                openmm_cv_object.addGlobalParameter(me_key_name, me_value)
+            for neighbor_key_name, neighbor_value in neighbor_dict.items():
+                openmm_cv_object.addGlobalParameter(neighbor_key_name, neighbor_value)
+            """
             me_expr_list_all_milestones = []
             neighbor_expr_list_all_milestones = []
             me_force_list = []
@@ -1559,11 +1609,12 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
 
             for bitcode_expr, bitcode in bitcode_expr_dict.items():
                 openmm_cv_object.addGlobalParameter(bitcode_expr, bitcode)
-
+            """
             
             group = self._force_group_allocator.reserve("mmvt_boundary")
             openmm_cv_object.setForceGroup(group)
             system.addForce(openmm_cv_object)
+            
             
         assert self._simulation_obj is not None
         self._simulation_obj.context.reinitialize(preserveState=True)

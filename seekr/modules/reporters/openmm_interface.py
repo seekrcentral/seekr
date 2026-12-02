@@ -215,14 +215,14 @@ class _ArrayTrajectoryReporter:
                 self._traj = openmm_app.DCDFile(
                     self._out, topology, simulation.integrator.getStepSize(),
                     simulation.currentStep, self._reportInterval, self._append)
-            self._traj.writeModel(values, periodic_box_vectors)
+            self._traj.writeModel(values, periodicBoxVectors=periodic_box_vectors)
         elif self._extension == "xtc":
             if self._traj is None:
                 self._traj = openmm_app.XTCFile(
                     self._file_path, topology,
                     simulation.integrator.getStepSize(),
                     simulation.currentStep, self._reportInterval, self._append)
-            self._traj.writeModel(values, periodic_box_vectors)
+            self._traj.writeModel(values, periodicBoxVectors=periodic_box_vectors)
         else:
             if periodic_box_vectors is not None:
                 topology.setPeriodicBoxVectors(periodic_box_vectors)
