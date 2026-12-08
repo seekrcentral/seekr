@@ -513,6 +513,7 @@ def create_openmm_system(
         force.setForceGroup(0)
 
     if use_cuPotential:
+        print("use_cuPotential is True")
         import nv_openmm_plugin as nv
         # replace OpenMM NonbondedForce instance with the plugin's NonbondedForce
         for index, force in enumerate(system.getForces()):

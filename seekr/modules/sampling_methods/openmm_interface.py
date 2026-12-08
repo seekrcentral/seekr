@@ -373,6 +373,16 @@ class Base_md_openmm_interface:
         """
         return False
 
+    def flush_final_statistics(
+        self,
+        restart_index: int,
+        swarm_id: int,
+        ) -> None:
+        """
+        Write end-of-run records when the simulation stopped between evals.
+        """
+        return
+
     def perform_early_simulation_eval(
             self, 
             restart_index: int, 
@@ -432,6 +442,7 @@ class Base_md_openmm_interface:
         assert self._simulation_obj is not None
         steps_to_take_after_benchmark = 0
         finish_benchmark = False
+        needs_final_statistics_flush = False
         
         while not stopping:
             criteria_satisfied = False
@@ -450,6 +461,15 @@ class Base_md_openmm_interface:
             else:
                 steps_to_take = steps_until_eval
                 make_eval = True
+
+            steps_remaining = max_steps - on_step
+            if steps_remaining <= 0:
+                stopping = True
+                break
+            if steps_to_take > steps_remaining:
+                steps_to_take = steps_remaining
+                make_eval = False
+                needs_final_statistics_flush = True
             
             if num_steps == 0:
                 if needs_cv_values:
@@ -523,6 +543,8 @@ class Base_md_openmm_interface:
         if needs_cv_values:
             cv_values = self.get_cv_values()
         #self._simulation_obj.saveCheckpoint(checkpoint_filename)
+        if needs_final_statistics_flush:
+            self.flush_final_statistics(restart_index, swarm_id)
         save_restart_checkpoint(
             self._simulation_obj, checkpoint_filename)
         engines_structures.write_checkpoint_information_file(
@@ -1677,6 +1699,17 @@ class MMVT_md_openmm_interface(Base_md_openmm_interface):
             milestone_time_dict=milestone_time_dict
         )
         return abort
+
+    def flush_final_statistics(
+        self,
+        restart_index: int,
+        swarm_id: int,
+        ) -> None:
+        """
+        Append the milestoning record for a final partial chunk.
+        """
+        self.perform_eval(restart_index, swarm_id)
+        return
     
     def perform_early_simulation_eval(
             self, 
