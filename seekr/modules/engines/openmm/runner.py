@@ -304,6 +304,13 @@ class Runner_openmm():
             #  CustomCVForce systems.
             self.sampling_method_interface.create_openmm_cv_list()
             self.sampling_method_interface.create_openmm_cv_object()
+
+        if not restart and self.run_minimization:
+            simulation.minimizeEnergy()
+
+        if sim_openmm_obj.use_cuPotential:
+            sim_openmm_obj.activate_cuPotential_nonbonded()
+
         # TODO: have multiple kinds of simulation? Like umbrella stage, other stages?
         # This can be handled by making elber umbrella vs. elber reverse vs. elber forward
         if restart:
@@ -389,7 +396,10 @@ class Runner_openmm():
             completion_openmm_interface=self.completion_criteria_interface,
             do_initial_benchmark=True,
             needs_cv_values=self.needs_cv_values,
-            run_minimization=self.run_minimization)
+            run_minimization=False)
+            # NOTE: run_minimization is set to False here because it is handled
+            #  in the runner.run() function above.
+            #run_minimization=self.run_minimization)
         total_time = time.time() - start_time
         ns_per_day = num_steps * self.sim_openmm.timestep * 1e-3 \
             * 86400 / total_time

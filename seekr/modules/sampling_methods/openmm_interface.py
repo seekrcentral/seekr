@@ -477,8 +477,10 @@ class Base_md_openmm_interface:
                     self.create_openmm_cv_object()
                 # NOTE: if this causes problems with the velocities, extract
                 # them, set to zero, and then restore.
-                if run_minimization:
-                    self._simulation_obj.minimizeEnergy()
+                # NOTE: run_minimization is set to False here because it is handled
+                #  in the runner.run() function in runner.py.
+                #if run_minimization:
+                #    self._simulation_obj.minimizeEnergy()
                 if do_initial_benchmark:
                     if INITIAL_BENCHMARK_STEPS < steps_to_take:
                         steps_to_take_after_benchmark = steps_to_take - INITIAL_BENCHMARK_STEPS

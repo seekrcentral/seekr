@@ -513,10 +513,7 @@ def create_openmm_system(
         force.setForceGroup(0)
 
     if use_cuPotential:
-        print("use_cuPotential is True")
-        import nv_openmm_plugin as nv
-        # replace OpenMM NonbondedForce instance with the plugin's NonbondedForce
-        for index, force in enumerate(system.getForces()):
+        for force in system.getForces():
             if isinstance(force, openmm.NonbondedForce):
                 if force.getNonbondedMethod() not in (
                         openmm.NonbondedForce.PME, openmm.NonbondedForce.LJPME):
@@ -527,7 +524,6 @@ def create_openmm_system(
                     raise Exception(
                         "cuPotential requires Ewald error tolerance 5e-4, "
                         f"got {force.getEwaldErrorTolerance()}.")
-                # Check the box size related to nonbonded cutoff distance
                 if box_vectors is None:
                     raise Exception(
                         "cuPotential requires a periodic box, and none was found "
@@ -546,9 +542,6 @@ def create_openmm_system(
                         f"{cutoff_nm:.4f} nm). Box dimensions are "
                         f"{edges_nm} nm.")
                 system.setDefaultPeriodicBoxVectors(*box_vectors)
-                # Replace the OpenMM NonbondedForce instance with the plugin's NonbondedForce
-                system.addForce(nv.NonbondedForce(force))
-                system.removeForce(index)
                 break
 
     return system, topology, positions, box_vectors, num_frames, velocities
@@ -669,6 +662,7 @@ class Sim_openmm:
         self.topology = None
         self.integrator = None
         self.simulation = None
+        self.use_cuPotential = False
         self.traj_reporter = openmm_app.DCDReporter
         self.energy_reporter = openmm_app.StateDataReporter
         self.swarm_id = swarm_id
@@ -1050,17 +1044,10 @@ class Sim_openmm:
             integrator_settings = md_engine.integrator_settings
             target_temperature = integrator_settings.target_temperature
             if ensemble.type == "NPT":
-                if use_cuPotential:
-                    import nv_openmm_plugin as nv
-                    barostat = nv.MonteCarloBarostat(
-                        ensemble.pressure*unit.bar,
-                        target_temperature*unit.kelvin,
-                        DEFAULT_BAROSTAT_FREQUENCY)
-                else:
-                    barostat = openmm.MonteCarloBarostat(
-                        ensemble.pressure*unit.bar,
-                        target_temperature*unit.kelvin,
-                        DEFAULT_BAROSTAT_FREQUENCY)
+                barostat = openmm.MonteCarloBarostat(
+                    ensemble.pressure*unit.bar,
+                    target_temperature*unit.kelvin,
+                    DEFAULT_BAROSTAT_FREQUENCY)
                 self.system.addForce(barostat)
             elif ensemble.type == "NPT_membrane":
                 barostat = openmm.MonteCarloMembraneBarostat(
@@ -1146,6 +1133,36 @@ class Sim_openmm:
                 *self.box_vectors)
         
         return
+
+    def activate_cuPotential_nonbonded(self) -> None:
+        """
+        Install the cuPotential nonbonded force and barostat, then rebuild
+        the context. Positions, velocities, and box vectors are kept.
+        """
+        import nv_openmm_plugin as nv
+        assert self.system is not None
+        assert self.simulation is not None
+        replaced = False
+        for index, force in enumerate(self.system.getForces()):
+            if isinstance(force, openmm.NonbondedForce):
+                self.system.addForce(nv.NonbondedForce(force))
+                self.system.removeForce(index)
+                replaced = True
+                break
+        for index, force in enumerate(self.system.getForces()):
+            if isinstance(force, openmm.MonteCarloBarostat):
+                plugin_barostat = nv.MonteCarloBarostat(
+                    force.getDefaultPressure(),
+                    force.getDefaultTemperature(),
+                    force.getFrequency())
+                plugin_barostat.setForceGroup(force.getForceGroup())
+                self.system.addForce(plugin_barostat)
+                self.system.removeForce(index)
+                replaced = True
+                break
+        if replaced:
+            self.simulation.context.reinitialize(preserveState=True)
+        return
     
     def write_pdb_file(
             self, 
@@ -1208,6 +1225,7 @@ def create_sim_openmm(
     calculation.
     """
     sim_openmm = Sim_openmm(anchor_index, swarm_id)
+    sim_openmm.use_cuPotential = use_cuPotential
     system, topology, positions, box_vectors, _, velocities \
         = create_openmm_system(
             model, positions_directory, positions_basename, 
