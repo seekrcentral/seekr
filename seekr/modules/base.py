@@ -20,6 +20,7 @@ import socket
 import getpass
 import logging
 import importlib
+import importlib.metadata
 
 from attrs import define, field, validators, Factory
 import numpy as np
@@ -118,6 +119,20 @@ class NoIndentListEncoder(json.JSONEncoder):
 
 SEEKR_LOGGER_NAME = "seekr"
 
+# Scientific packages recorded in the SYNOPSIS log. OpenMM is optional
+# (typically a conda install) and is imported only inside the version fallback.
+_DEPENDENCY_DISTRIBUTIONS: tuple[str, ...] = (
+    "openmm",
+    "mdtraj",
+    "parmed",
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "networkx",
+    "PyGT",
+)
+
+
 def configure_logging(
         file: Optional[str] = None,
         *,
@@ -154,9 +169,10 @@ def configure_logging(
 
 def log_invocation_metadata(seekr_version: str) -> None:
     """
-    Log SEEKR version, Python version, hostname, username, and the
-    command line. Intended to be called once per entry-point invocation
-    (prepare/run/analyze) to capture reproducibility context.
+    Log SEEKR version, Python version, hostname, username, the command
+    line, and versions of installed scientific dependencies. Intended to
+    be called once per entry-point invocation (prepare/run/analyze) to
+    capture reproducibility context.
     """
     logger.info(
         f"SEEKR version: {seekr_version}; "
@@ -164,6 +180,14 @@ def log_invocation_metadata(seekr_version: str) -> None:
         f"hostname: {socket.gethostname()}; "
         f"user: {getpass.getuser()}; "
         f"command: {shlex.join(sys.argv)}")
+    versions: list[str] = []
+    for distribution in _DEPENDENCY_DISTRIBUTIONS:
+        module = importlib.import_module(distribution)
+        version: str = module.__version__
+        if version:
+            versions.append(f"{distribution} {version}")
+    if versions:
+        logger.info("Dependencies: " + "; ".join(versions))
     return
 
 def order_files_numerically(

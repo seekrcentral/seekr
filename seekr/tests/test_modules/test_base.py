@@ -49,6 +49,41 @@ def test_configure_logging_stdout_only(capsys):
     captured = capsys.readouterr()
     assert "Test log message3" in captured.out
 
+def test_log_invocation_metadata_dependency_line(tmp_path, monkeypatch):
+    log_file = tmp_path / "SYNOPSIS"
+    recorded = {
+        "openmm": "8.3",
+        "mdtraj": "1.10.3",
+        "parmed": None,
+        "numpy": "1.26.4",
+        "scipy": "1.14.1",
+        "matplotlib": "3.9.2",
+        "networkx": "3.3",
+        "PyGT": "0.3.1",
+    }
+
+    def fake_import(distribution):
+        module = type("Module", (), {})()
+        setattr(module, "__version__", recorded[distribution])
+        return module
+    monkeypatch.setattr(base.importlib, "import_module", fake_import)
+    base.configure_logging(str(log_file), console=False, overwrite=True)
+    base.log_invocation_metadata("1.2.3")
+    text = log_file.read_text()
+    assert "SEEKR version: 1.2.3" in text
+    assert (
+        "Dependencies: openmm 8.3; mdtraj 1.10.3; numpy 1.26.4; "
+        "scipy 1.14.1; matplotlib 3.9.2; networkx 3.3; PyGT 0.3.1"
+    ) in text
+    assert "parmed" not in text
+
+    recorded.update({name: None for name in recorded})
+    base.configure_logging(str(log_file), console=False, overwrite=True)
+    base.log_invocation_metadata("1.2.3")
+    text = log_file.read_text()
+    assert "SEEKR version: 1.2.3" in text
+    assert "Dependencies:" not in text
+
 def test_order_files_numerically():
     string_list = ["/path/to/anchor0/output0_0", "/path/to/anchor0/output0_1",
                    "/path/to/anchor0/output0_2", "/path/to/anchor0/output1_0",
