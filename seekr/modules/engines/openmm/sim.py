@@ -1145,7 +1145,9 @@ class Sim_openmm:
         replaced = False
         for index, force in enumerate(self.system.getForces()):
             if isinstance(force, openmm.NonbondedForce):
-                self.system.addForce(nv.NonbondedForce(force))
+                plugin_nonbonded = nv.NonbondedForce(force)
+                plugin_nonbonded.setForceGroup(force.getForceGroup())
+                self.system.addForce(plugin_nonbonded)
                 self.system.removeForce(index)
                 replaced = True
                 break

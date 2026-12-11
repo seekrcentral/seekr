@@ -449,9 +449,9 @@ class Base_md_openmm_interface:
             early_simulation_abort = False
             make_checkpoint = False
             make_eval = False
-            steps_since_eval = num_steps % steps_between_evals
+            steps_since_eval = on_step % steps_between_evals
             steps_until_eval = steps_between_evals - steps_since_eval
-            steps_since_checkpoint = num_steps % steps_between_checkpoints
+            steps_since_checkpoint = on_step % steps_between_checkpoints
             steps_until_next_checkpoint = steps_between_checkpoints \
                 - steps_since_checkpoint
             timestep = self._simulation_obj.context.getIntegrator().getStepSize()\
@@ -512,7 +512,7 @@ class Base_md_openmm_interface:
             if early_simulation_abort:
                 raise Exception("Simulation aborted early.")
             else:
-                if num_steps % steps_between_checkpoints == 0:
+                if on_step % steps_between_checkpoints == 0:
                     make_checkpoint = True
                 if make_eval:
                     stopping = self.perform_eval(restart_index, swarm_id)
@@ -693,6 +693,16 @@ class Conventional_md_openmm_interface(Base_md_openmm_interface):
             new_temperature * unit.kelvin, velocity_seed)
         return
     
+     def get_evaluation_interval(self) -> int:
+        """
+        Evaluate every heat-ramp interval, so that perform_eval() can
+        advance the heat ramp temperature.
+        """
+        if self.sampling_method.heat_ramp_temperatures is not None \
+                and self.sampling_method.heat_ramp_step_interval is not None:
+            return self.sampling_method.heat_ramp_step_interval
+        return 0
+
     def perform_early_simulation_eval(
             self, 
             restart_index: int, 
@@ -726,7 +736,7 @@ class Conventional_md_openmm_interface(Base_md_openmm_interface):
             
             current_step = self._simulation_obj.currentStep
             # If heat ramp is being used, determine the temperature to set
-            eval_number = int(current_step / self._steps_between_evals) - 1
+            eval_number = int(current_step / self._steps_between_evals)
             if eval_number < len(self.sampling_method.heat_ramp_temperatures):
                 new_temperature = self.sampling_method\
                     .heat_ramp_temperatures[eval_number]
