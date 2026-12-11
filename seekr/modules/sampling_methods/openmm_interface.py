@@ -70,6 +70,7 @@ def open_pdb_file_for_simulation(
     """
     pdb_obj = openmm_app.PDBFile(filename)
     box_vectors = pdb_obj.topology.getPeriodicBoxVectors()
+    openmm_base.assert_good_box_vectors(box_vectors)
     simulation.context.setPositions(pdb_obj.getPositions(asNumpy=True))
     simulation.context.setPeriodicBoxVectors(*box_vectors)
     return

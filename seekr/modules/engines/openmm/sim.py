@@ -455,9 +455,11 @@ def create_openmm_system(
             pdb_obj = None
             if ext == ".pdb":
                 pdb_obj = openmm_app.PDBFile(positions_full_path)
-                box_vectors = openmm_base.get_box_vectors_from_pdb(positions_full_path)
-                positions = pdb_obj.getPositions()
-                num_frames = pdb_obj.getNumFrames()
+                #box_vectors = openmm_base.get_box_vectors_from_pdb(positions_full_path)
+                positions = pdb_obj.getPositions(asNumpy=True)
+                box_vectors = pdb_obj.topology.getPeriodicBoxVectors()
+                openmm_base.assert_good_box_vectors(box_vectors)
+                
             elif ext == ".state":
                 with open(positions_full_path, "r") as f:
                     xml = f.read()
@@ -466,10 +468,13 @@ def create_openmm_system(
                 box_vectors = state.getPeriodicBoxVectors()
                 positions = state.getPositions(asNumpy=True)
                 velocities = state.getVelocities(asNumpy=True)
-                num_frames = 1
+                
             else:
                 raise Exception("For non-toy systems, positions file must be .pdb or .state")
             
+            del pdb_obj
+            num_frames = 1
+
         else:
             pdb_obj = None
             box_vectors = None

@@ -18,17 +18,12 @@ import openmm
 if typing.TYPE_CHECKING:
     import openmm.unit as unit
 
-def get_box_vectors_from_pdb(pdb_filename: str) -> "unit.Quantity":
+def assert_good_box_vectors(box_vectors: "unit.Quantity") -> None:
     """
-    Extract the box_vectors from the CRYST line in a pdb file.
+    Assert that the box vectors are good.
     """
-    import openmm.unit as unit
-    import openmm.app as openmm_app
-    pdb_obj = openmm_app.PDBFile(pdb_filename)
-    box_vectors = pdb_obj.topology.getPeriodicBoxVectors()
-    assert box_vectors is not None, "No box vectors "\
-        "found in {}. ".format(pdb_filename) \
-        + "Box vectors for an anchor must be defined with a CRYST "\
+    assert box_vectors is not None, "No box vectors found in PDB"\
+        "file. Box vectors for an anchor must be defined with a CRYST "\
         "line within the PDB file, or explicitly set in the model "\
         "input XML file."
     length1 = np.linalg.norm(box_vectors[0].value_in_unit(unit.nanometers))
@@ -37,6 +32,17 @@ def get_box_vectors_from_pdb(pdb_filename: str) -> "unit.Quantity":
     assert (length1 > 0.0) and (length2 > 0.0) and (length3 > 0.0), \
         "Box vector length(s) of zero detected. Please check box vectors in " \
         "input PDB."
+
+# TODO: marked for removal
+def get_box_vectors_from_pdb(pdb_filename: str) -> "unit.Quantity":
+    """
+    Extract the box_vectors from the CRYST line in a pdb file.
+    """
+    import openmm.unit as unit
+    import openmm.app as openmm_app
+    pdb_obj = openmm_app.PDBFile(pdb_filename)
+    box_vectors = pdb_obj.topology.getPeriodicBoxVectors()
+    assert_good_box_vectors(box_vectors)
     return box_vectors
 
 def convert_openmm_to_python_expr(
