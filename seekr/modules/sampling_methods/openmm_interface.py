@@ -693,7 +693,7 @@ class Conventional_md_openmm_interface(Base_md_openmm_interface):
             new_temperature * unit.kelvin, velocity_seed)
         return
     
-     def get_evaluation_interval(self) -> int:
+    def get_evaluation_interval(self) -> int:
         """
         Evaluate every heat-ramp interval, so that perform_eval() can
         advance the heat ramp temperature.
