@@ -329,6 +329,10 @@ class Amber_parameters_topology:
         copyfile(full_prmtop_filename, anchor_prmtop_full_path)
         new_md_parameters_topology.prmtop_filename = prmtop_basename
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.prmtop_filename
     
 @define
 class Gromacs_parameters_topology:
@@ -379,6 +383,10 @@ class Gromacs_parameters_topology:
         copyfile(full_gro_filename, anchor_gro_full_path)
         new_md_parameters_topology.gro_filename = gro_basename
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.gro_filename
 
 @define
 class Charmm_parameters_topology:
@@ -437,6 +445,10 @@ class Charmm_parameters_topology:
             new_param_filename_list.append(param_basename)
         new_md_parameters_topology.param_filename_list = new_param_filename_list
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.psf_filename
    
 # TODO: remove support for this - users can create their own systems from an
 #  OpenMM FF if they want to and save it as a system XML.
@@ -510,6 +522,10 @@ class Forcefield_parameters:
         new_md_parameters_topology.topology_filename = _copy_topology_pdb(
             self.topology_filename, dest_directory, positions_pdb)
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.topology_filename
     
 @define
 class Openmm_system:
@@ -552,11 +568,34 @@ class Openmm_system:
         new_md_parameters_topology.system_filename = system_basename
         new_md_parameters_topology.topology_filename = _copy_topology_pdb(
             self.topology_filename, dest_directory, positions_pdb)
+            
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.topology_filename
 
 Parameters_topology = typing.Union[
     Amber_parameters_topology, Gromacs_parameters_topology, 
     Charmm_parameters_topology, Forcefield_parameters, Openmm_system]
+
+def resolve_mdtraj_topology(
+        parameters_topology: "Parameters_topology | None",
+        directory: str | None = None,
+        ) -> str | None:
+    """
+    Absolute or user path when the field is already a path.
+    directory plus the basename when the model stores only the copied name.
+    """
+    if parameters_topology is None:
+        return None
+    name = parameters_topology.mdtraj_topology_filename()
+    if name is None or name == "":
+        return None
+    name = os.path.expanduser(name)
+    if directory is None or os.path.isabs(name):
+        return name
+    return os.path.join(directory, os.path.basename(name))
 
 # This object logically belongs here, but many of the methods are
 #  better suited for the preparer module. Move these methods to
@@ -626,11 +665,13 @@ class MD_unpartitioned_settings:
         if swarm_id is None:
             glob_base = [f"{positions_base_noext}*.pdb", 
                          f"{positions_base_noext}*.txt",
-                         f"{positions_base_noext}*.state",]
+                         f"{positions_base_noext}*.state",
+                         f"{positions_base_noext}*.npz"]
         else:
             glob_base = [f"{positions_base_noext}*.swarm_{swarm_id}.pdb",
                          f"{positions_base_noext}*.swarm_{swarm_id}.txt",
-                         f"{positions_base_noext}*.swarm_{swarm_id}.state",]
+                         f"{positions_base_noext}*.swarm_{swarm_id}.state",
+                         f"{positions_base_noext}*.swarm_{swarm_id}.npz"]
         glob_path = os.path.join(
             root_directory, self.directory, input_stage_dir)
         positions_full_paths = base.glob_or(glob_base, glob_path)

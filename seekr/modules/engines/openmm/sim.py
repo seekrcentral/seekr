@@ -453,14 +453,8 @@ def create_openmm_system(
             positions_full_path = os.path.join(positions_directory, positions_basename)
             ext = os.path.splitext(positions_full_path)[-1]
             pdb_obj = None
-            if ext == ".pdb":
-                pdb_obj = openmm_app.PDBFile(positions_full_path)
-                #box_vectors = openmm_base.get_box_vectors_from_pdb(positions_full_path)
-                positions = pdb_obj.getPositions(asNumpy=True)
-                box_vectors = pdb_obj.topology.getPeriodicBoxVectors()
-                openmm_base.assert_good_box_vectors(box_vectors)
-                
-            elif ext == ".state":
+            
+            if ext == ".state":
                 with open(positions_full_path, "r") as f:
                     xml = f.read()
 
@@ -468,9 +462,33 @@ def create_openmm_system(
                 box_vectors = state.getPeriodicBoxVectors()
                 positions = state.getPositions(asNumpy=True)
                 velocities = state.getVelocities(asNumpy=True)
+
+            elif ext == ".npz":
+                with np.load(positions_full_path) as data:
+                    positions = np.array(data["xyz"], dtype=np.float32) * unit.nanometers
+                    box = np.array(data["box"], dtype=np.float64)
+                    velocities = None
+                    if "velocities" in data.files:
+                        velocities = np.array(data["velocities"], dtype=np.float32) \
+                            * unit.nanometers / unit.picoseconds
+                if box.size == 0:
+                    box_vectors = None
+                else:
+                    box_vectors = [openmm.Vec3(*row) * unit.nanometers for row in box]
+                    openmm_base.assert_good_box_vectors(box_vectors)
+                
+                num_frames = 1
+
+            elif ext == ".pdb":
+                pdb_obj = openmm_app.PDBFile(positions_full_path)
+                #box_vectors = openmm_base.get_box_vectors_from_pdb(positions_full_path)
+                positions = pdb_obj.getPositions(asNumpy=True)
+                box_vectors = pdb_obj.topology.getPeriodicBoxVectors()
+                openmm_base.assert_good_box_vectors(box_vectors)
                 
             else:
-                raise Exception("For non-toy systems, positions file must be .pdb or .state")
+                raise Exception(
+                    "For non-toy systems, positions file must be .pdb, .npz, or .state")
             
             del pdb_obj
             num_frames = 1

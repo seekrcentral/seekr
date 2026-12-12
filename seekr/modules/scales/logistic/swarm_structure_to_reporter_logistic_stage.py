@@ -21,6 +21,7 @@ from openmm import app as openmm_app
 import seekr.modules.base as base
 import seekr.modules.scales.base as scales_base
 import seekr.modules.scales.logistic.base as logistic_scale_base
+import seekr.modules.engines.structures as engines_structures
 
 @define
 class Stage_swarm_structure_to_reporter(
@@ -373,32 +374,49 @@ def _get_topology_file(
     else:
         if input_stage.scope == "unpartitioned":
             # Get topology from the initial stage
-            input_positions_filenames = md_engine.unpartitioned_settings\
-                .get_positions_full_paths(
-                    #model.directory, input_stage.input_stage_index, 
-                    #input_stage.set_name, swarm_id=0)
-                    model.directory, 0, 
-                    "main", swarm_id=0)
+            #input_positions_filenames = md_engine.unpartitioned_settings\
+            #    .get_positions_full_paths(
+            #        #model.directory, input_stage.input_stage_index, 
+            #        #input_stage.set_name, swarm_id=0)
+            #        model.directory, 0, 
+            #        "main", swarm_id=0)
+            settings = md_engine.unpartitioned_settings
+            topo = settings.md_parameters_topology
+            initial_dir = os.path.join(
+                model.directory,
+                settings.directory,
+                settings.stage_parameters["initial"]["directory"],
+            )
+            topology_file = engines_structures.resolve_mdtraj_topology(topo, initial_dir)
+            assert topology_file is not None and os.path.exists(topology_file), (
+                f"Topology file not found: {topology_file}")
+            return topology_file
         else:
             for anchor in model.anchors:
                 if anchor.bulk_anchor:
                     continue
-                stage_dir_name = input_stage.get_directory_name()
-                anchor_set_directory = os.path.join(
-                    model.directory, "anchor_sets", 
-                    input_stage.get_output_set_name())
-                full_stage_dir = os.path.join(
-                    anchor_set_directory, stage_dir_name)
-                basename_glob = input_stage.sampling_method\
-                    .get_output_positions_basename_noext()+"*.pdb"
-                input_positions_glob = os.path.join(
-                    full_stage_dir, basename_glob)
-                input_positions_filenames = glob.glob(
-                    input_positions_glob)
-        
-        assert len(input_positions_filenames) > 0, \
-            "No input positions/topology file found for DCD loading."
-        return input_positions_filenames[0]
+                if "molecular_dynamics" not in anchor.scale_types:
+                    continue
+                topo = anchor.scale_parameters_topology.get(
+                    "molecular_dynamics")
+                initial = anchor.stage_parameters["initial"]
+                assert initial is not None, (
+                    f"Anchor {anchor.index} has MD parameters but no "
+                    "initial stage.")
+                initial_dir = os.path.join(
+                    model.directory,
+                    base.ANCHOR_SETS_DIR,
+                    base.PREPARE_SET_NAME,
+                    anchor.directory,
+                    initial["directory"],
+                )
+                topology_file = engines_structures.resolve_mdtraj_topology(topo, initial_dir)
+                assert topology_file is not None and os.path.exists(topology_file), (
+                    f"Topology file not found: {topology_file}")
+                return topology_file
+                
+            raise Exception(
+                "No molecular-dynamics anchor with a topology file was found.")
 
 def _box_vectors_nm(box_vectors) -> np.ndarray | None:
     """

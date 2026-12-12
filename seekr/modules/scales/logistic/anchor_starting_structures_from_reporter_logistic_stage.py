@@ -23,6 +23,7 @@ import seekr.modules.base as base
 import seekr.modules.structures as structures
 import seekr.modules.scales.base as scales_base
 import seekr.modules.scales.logistic.base as logistic_scale_base
+import seekr.modules.engines.structures as engines_structures
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,8 @@ class Stage_anchor_starting_structures_from_reporter(
         validator=validators.instance_of(str))
     output_positions_glob_list: list[str] = field(
         default=Factory(lambda: ["output_positions*.pdb", 
-                                 "output_positions*.txt"]), 
+                                 "output_positions*.txt",
+                                 "output_positions*.npz"]), 
         validator=validators.instance_of(list))
     input_stage_index: int = field(
         default=0,
@@ -242,16 +244,26 @@ def _get_topology_file(
             f"toy.pdb not found in the input stage directory: {toy_pdb}"
         return toy_pdb
     else:
-        input_positions_filenames = md_engine.unpartitioned_settings\
-            .get_positions_full_paths(
-                #model.directory, input_stage.input_stage_index, 
-                #input_stage.set_name, swarm_id=0)
-                model.directory, 0, "main", swarm_id=0)
-                
-        assert len(input_positions_filenames) > 0, \
-            "No input positions/topology file found for DCD loading."
-        return input_positions_filenames[0]
-
+        #input_positions_filenames = md_engine.unpartitioned_settings\
+        #    .get_positions_full_paths(
+        #        #model.directory, input_stage.input_stage_index, 
+        #        #input_stage.set_name, swarm_id=0)
+        #        model.directory, 0, "main", swarm_id=0)
+        #        
+        #assert len(input_positions_filenames) > 0, \
+        #    "No input positions/topology file found for DCD loading."
+        #return input_positions_filenames[0]
+        settings = md_engine.unpartitioned_settings
+        topo = settings.md_parameters_topology
+        initial_dir = os.path.join(
+            model.directory,
+            settings.directory,
+            settings.stage_parameters["initial"]["directory"],
+        )
+        topology_file = engines_structures.resolve_mdtraj_topology(topo, initial_dir)
+        assert topology_file is not None and os.path.exists(topology_file), (
+            f"Topology file not found: {topology_file}")
+        return topology_file
 
 def _write_frame(
         traj: typing.Any,
@@ -262,13 +274,22 @@ def _write_frame(
     """
     Write a single frame from an mdtraj Trajectory to disk.
     Creates the parent directory if it does not already exist.
-    Toy systems produce .txt (NumPy savetxt); real systems produce .pdb.
+    Toy systems produce .txt (NumPy savetxt); real systems produce .npz.
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     if using_toy:
         np.savetxt(output_path, traj.xyz[frame_num])
     else:
-        traj[frame_num].save_pdb(output_path)
+        #traj[frame_num].save_pdb(output_path)
+        frame = traj[frame_num]
+        box = None
+        if frame.unitcell_vectors is not None:
+            box = np.asarray(frame.unitcell_vectors[0], dtype=np.float64)
+        np.savez(
+            output_path, 
+            xyz=np.asarray(frame.xyz[0], dtype=np.float32),
+            box=np.zeros((0, 3, 3)) if box is None else box,
+        )
     return
 
 
@@ -333,7 +354,7 @@ def _process_anchor_reporter(
                     f"upstream sampling stage that produced the reporter "
                     f"output, or check CV / periodic-boundary handling."
                 )
-    output_ext = ".txt" if model.using_toy() else ".pdb"
+    output_ext = ".txt" if model.using_toy() else ".npz" #".pdb"
     stage_dir_name = stage.get_directory_name()
     anchor_set_directory = os.path.join(
             model.directory, "anchor_sets", stage.get_output_set_name())
@@ -450,7 +471,7 @@ def _process_cv_value_reporter(
     if not anchor_to_traj_frame:
         logger.warning("CV_value_reporter: no frames could be assigned to any anchor.")
         return
-    output_ext = ".txt" if model.using_toy() else ".pdb"
+    output_ext = ".txt" if model.using_toy() else ".npz" #".pdb"
     stage_dir_name = stage.get_directory_name()
     anchor_set_directory = os.path.join(
             model.directory, "anchor_sets", stage.get_output_set_name())

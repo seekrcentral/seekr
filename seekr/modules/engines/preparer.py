@@ -20,6 +20,124 @@ import seekr.modules.engines.structures as engines_structures
 logger = logging.getLogger(__name__)
 
 POSITIONS_BASENAME = "positions"
+_ITERLOAD_EXTENSIONS = {".dcd", ".xtc", ".trr", ".nc", ".netcdf", ".h5"}
+_RESTART_EXTENSIONS = {".rst7", ".ncrst", ".inpcrd"}
+_STRUCTURE_EXTENSIONS = {".pdb", ".gro"}
+
+def _save_swarm_npz(
+        output_directory: str,
+        swarm_id: int,
+        xyz: np.ndarray,
+        box: np.ndarray | None,
+        velocities: np.ndarray | None,
+        ) -> None:
+    """
+    Write one swarm archive. xyz and velocities are in nanometers and
+    nanometers/picosecond. box is (3, 3), or omitted when None.
+    """
+    payload = {
+        "xyz": np.asarray(xyz, dtype=np.float32),
+        "box": np.zeros((0, 3, 3), dtype=np.float64) if box is None
+            else np.asarray(box, dtype=np.float64),
+    }
+    if velocities is not None:
+        payload["velocities"] = np.asarray(velocities, dtype=np.float32)
+    output_path = os.path.join(
+        output_directory, f"{POSITIONS_BASENAME}.swarm_{swarm_id}.npz")
+    logger.info(f"Writing positions file: {output_path}")
+    np.savez(output_path, **payload)
+
+def _write_one_frame_npz(
+        frame: mdtraj.Trajectory,
+        frame_index: int,
+        output_directory: str,
+        swarm_id: int,
+        ) -> None:
+    """
+    Write one mdtraj frame. Velocities are stored only when the frame has them.
+    """
+    box = None
+    if frame.unitcell_vectors is not None:
+        box = np.asarray(frame.unitcell_vectors[frame_index], dtype=np.float64)
+    velocities = None
+    raw_velocities = getattr(frame, "velocities", None)
+    if raw_velocities is not None:
+        velocities = np.asarray(raw_velocities[frame_index], dtype=np.float32)
+    _save_swarm_npz(
+        output_directory, swarm_id, frame.xyz[frame_index], box, velocities)
+
+def _require_topology(positions_filename: str, topology_filename: str | None) -> str:
+    if topology_filename is None or topology_filename == "":
+        raise Exception(
+            f"{positions_filename} does not contain atom names. "
+            "Set md_parameters_topology to an Amber prmtop, Gromacs gro, "
+            "Charmm psf, or topology PDB.")
+    return topology_filename
+
+def write_swarm_coordinate_archives(
+        positions_filename: str,
+        output_directory: str,
+        topology_filename: str | None,
+        ) -> None:
+    """
+    Write positions.swarm_{id}.npz for every frame in positions_filename.
+    """
+    positions_filename = os.path.expanduser(positions_filename)
+    topology_filename = os.path.expanduser(topology_filename)
+    extension = os.path.splitext(positions_filename)[1].lower()
+    if extension == ".chk":
+        raise Exception(
+            f"OpenMM checkpoint files are not supported ({positions_filename}). "
+            "Save an OpenMM State XML and pass that .state or .xml file as positions.")
+    if extension in _ITERLOAD_EXTENSIONS:
+        topology_filename = _require_topology(positions_filename, topology_filename)
+        swarm_id = 0
+        for chunk in mdtraj.iterload(
+                positions_filename, top=topology_filename, chunk=1):
+            _write_one_frame_npz(chunk, 0, output_directory, swarm_id)
+            swarm_id += 1
+        if swarm_id == 0:
+            raise Exception(f"No frames found in {positions_filename}.")
+        return
+    if extension in _STRUCTURE_EXTENSIONS:
+        traj = mdtraj.load(positions_filename)
+        if traj.n_frames == 0:
+            raise Exception(f"No frames found in {positions_filename}.")
+        for frame_id in range(traj.n_frames):
+            _write_one_frame_npz(traj, frame_id, output_directory, frame_id)
+        return
+    if extension in _RESTART_EXTENSIONS:
+        topology_filename = _require_topology(positions_filename, topology_filename)
+        traj = mdtraj.load(positions_filename, top=topology_filename)
+        for frame_id in range(traj.n_frames):
+            _write_one_frame_npz(traj, frame_id, output_directory, frame_id)
+        return
+    if extension in {".state", ".xml"}:
+        import openmm
+        from openmm import unit
+        with open(positions_filename, "r") as state_file:
+            state = openmm.XmlSerializer.deserialize(state_file.read())
+        xyz = state.getPositions(asNumpy=True).value_in_unit(unit.nanometers)
+        box_vectors = state.getPeriodicBoxVectors()
+        if box_vectors is None:
+            box = None
+        else:
+            box = np.array([
+                np.array(vector.value_in_unit(unit.nanometers))
+                for vector in box_vectors
+            ], dtype=np.float64)
+        raw_velocities = state.getVelocities()
+        if raw_velocities is None:
+            velocities = None
+        else:
+            velocities = state.getVelocities(asNumpy=True).value_in_unit(
+                unit.nanometers / unit.picoseconds)
+        _save_swarm_npz(output_directory, 0, xyz, box, velocities)
+        return
+    raise Exception(
+        f"Unsupported positions file {positions_filename}. "
+        "Use a single-frame PDB or GRO, a DCD, XTC, TRR, NetCDF, or HDF5 "
+        "trajectory, an Amber restart, or an OpenMM State XML.")
 
 @define
 class MD_unpartitioned_settings_input:
@@ -96,15 +214,13 @@ class MD_unpartitioned_settings_input:
                 if (self.positions is not None) and (self.positions != ""):
                     assert isinstance(self.positions, str), \
                         "MD_unpartitioned_settings.positions must be a string."
-                    mdtraj_obj = mdtraj.load(self.positions)
-                    num_frames = mdtraj_obj.n_frames
-                    for frame_id in range(num_frames):
-                        output_pdb_full_path = os.path.join(
-                            unpartitioned_initial_directory,
-                            f"{POSITIONS_BASENAME}.swarm_{frame_id}.pdb")
-                        logger.info(f"Writing positions file: {output_pdb_full_path} "
-                                     f"by extracting frame from input PDB named: {self.positions}.")
-                        mdtraj_obj[frame_id].save(output_pdb_full_path)
+                    write_swarm_coordinate_archives(
+                        self.positions,
+                        unpartitioned_initial_directory,
+                        engines_structures.resolve_mdtraj_topology(
+                            self.md_parameters_topology,
+                            unpartitioned_initial_directory),
+                    )
 
     def get_atom_indices_by_selection_name(
             self,

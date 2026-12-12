@@ -246,13 +246,13 @@ class Voronoi_cell:
                 if (self.positions is not None) and (self.positions != ""):
                     assert isinstance(self.positions, str), \
                         "anchor.positions must be a filename str if not in Toy mode."
-                    mdtraj_obj = mdtraj.load(self.positions)
-                    num_frames = mdtraj_obj.n_frames
-                    for frame_id in range(num_frames):
-                        output_pdb_full_path = os.path.join(
-                            anchor_initial_directory,
-                            f"{engines_preparer.POSITIONS_BASENAME}.swarm_{frame_id}.pdb")
-                        mdtraj_obj[frame_id].save(output_pdb_full_path)
+                    engines_preparer.write_swarm_coordinate_archives(
+                        self.positions,
+                        anchor_initial_directory,
+                        engines_structures.resolve_mdtraj_topology(
+                            self.scale_parameters_topology,
+                            anchor_initial_directory),
+                    )
 
 @define
 class Anchors_as_voronoi_cells_anchor_scheme(

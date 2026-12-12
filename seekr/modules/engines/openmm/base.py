@@ -22,6 +22,7 @@ def assert_good_box_vectors(box_vectors: "unit.Quantity") -> None:
     """
     Assert that the box vectors are good.
     """
+    import openmm.unit as unit
     assert box_vectors is not None, "No box vectors found in PDB"\
         "file. Box vectors for an anchor must be defined with a CRYST "\
         "line within the PDB file, or explicitly set in the model "\
@@ -38,7 +39,6 @@ def get_box_vectors_from_pdb(pdb_filename: str) -> "unit.Quantity":
     """
     Extract the box_vectors from the CRYST line in a pdb file.
     """
-    import openmm.unit as unit
     import openmm.app as openmm_app
     pdb_obj = openmm_app.PDBFile(pdb_filename)
     box_vectors = pdb_obj.topology.getPeriodicBoxVectors()

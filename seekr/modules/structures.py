@@ -303,11 +303,13 @@ class Anchor:
         if swarm_id is None:
             glob_base = [f"{positions_base_noext}*.pdb",
                           f"{positions_base_noext}*.txt",
-                          f"{positions_base_noext}*.state"]
+                          f"{positions_base_noext}*.state",
+                          f"{positions_base_noext}*.npz"]
         else:
             glob_base = [f"{positions_base_noext}*.swarm_{swarm_id}.pdb",
                          f"{positions_base_noext}*.swarm_{swarm_id}.txt",
-                         f"{positions_base_noext}*.swarm_{swarm_id}.state"]
+                         f"{positions_base_noext}*.swarm_{swarm_id}.state",
+                         f"{positions_base_noext}*.swarm_{swarm_id}.npz"]
         glob_path = os.path.join(
             root_directory, "anchor_sets", set_name, self.directory, 
             input_stage_dir)
