@@ -225,3 +225,46 @@ def test_group_com_distance_minimum_image():
     wrapped = base.group_com_distance(xyz, [0], [1], masses, box_vectors=box)
     assert raw == pytest.approx(9.0)
     assert wrapped == pytest.approx(1.0)
+
+@pytest.mark.parametrize(
+    "spec, expected",
+    [
+        ("0", [0]),
+        ("0,2,4", [0, 2, 4]),
+        ("0-5,6", [0, 1, 2, 3, 4, 5, 6]),
+        ("0, 2, 4", [0, 2, 4]),
+        ("0 - 5", [0, 1, 2, 3, 4, 5]),
+        ("  0-2,4  ", [0, 1, 2, 4]),
+        ("2,0-2,2", [0, 1, 2]),
+        ("00-02", [0, 1, 2]),
+        ("3-3", [3]),
+    ],
+)
+
+def test_parse_integer_selection_valid(spec, expected):
+    """Comma lists and inclusive ranges parse to sorted unique integers."""
+    assert base.parse_integer_selection(spec) == expected
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "",
+        "   ",
+        "0,,2",
+        ",0",
+        "0,",
+        "0-",
+        "-5",
+        "5-0",
+        "0-5-6",
+        "1.5",
+        "+1",
+        "any",
+        "bound,0-2",
+        "0-a",
+    ],
+)
+def test_parse_integer_selection_invalid(spec):
+    """Empty, open, reversed, and non-integer tokens raise ValueError."""
+    with pytest.raises(ValueError):
+        base.parse_integer_selection(spec)

@@ -42,11 +42,9 @@ def construct_anchor_or_unpartitioned_index_list(
             if "molecular_dynamics" not in anchor.scale_types:
                 continue
             if anchor_index not in ["any"]:
-                try:
-                    anchor_index_int = int(anchor_index)
-                except ValueError:
-                    return []
-                if alpha != anchor_index_int:
+                selected_indices = set(anchor_index.split(","))
+                if str(alpha) not in selected_indices:
                     continue
+                
             anchor_or_unpartitioned_index_list.append(alpha)
     return anchor_or_unpartitioned_index_list

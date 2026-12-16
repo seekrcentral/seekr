@@ -372,11 +372,12 @@ def choose_next_simulation_md(
         anchor_index: str, 
         force_overwrite: bool,
         device_index: str | None = None,
-        swarm_id_wanted: int | None = None,
+        swarm_id_wanted: int | str | frozenset[int] | set[int] | None = None,
         use_json: bool = True,
         silent: bool = False,
         benchmark: bool = False
         ) -> list:
+    swarm_id_wanted = base.normalize_swarm_id_selection(swarm_id_wanted)
     if benchmark and not force_overwrite:
         # Don't plan to run anything
         return []
@@ -408,7 +409,7 @@ def choose_next_simulation_md(
                 model.directory, stage_md.input_stage_index, stage_md.set_name)
             for cleanse_swarm_id in cleanse_swarm_ids:
                 if (swarm_id_wanted is not None) \
-                        and (cleanse_swarm_id != swarm_id_wanted):
+                        and (cleanse_swarm_id not in swarm_id_wanted):
                     continue
                 preparer.cleanse_outputs_stage(
                     model, cleanse_target, stage_md.index - 1, cleanse_swarm_id)
@@ -436,7 +437,7 @@ def choose_next_simulation_md(
         log_filename = os.path.join(calculation_dir, "run.log")
         base.configure_logging(log_filename)
         for swarm_id in swarm_ids:
-            if (swarm_id_wanted is not None) and (swarm_id != swarm_id_wanted):
+            if (swarm_id_wanted is not None) and (swarm_id not in swarm_id_wanted):
                 continue
             swarm_string = f" swarm {swarm_id}"
             current_step = get_current_md_step(anchor_or_unpartitioned,

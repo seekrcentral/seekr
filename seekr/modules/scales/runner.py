@@ -171,7 +171,7 @@ def choose_next_simulation(
         stage: scales_base.Base_stage,
         choose_params: dict,
         force_overwrite: bool,
-        swarm_id: int | None = None,
+        swarm_id: int | str | frozenset[int] | set[int] | None = None,
         use_json: bool = True,
         silent: bool = False,
         benchmark: bool = False
@@ -180,6 +180,7 @@ def choose_next_simulation(
     Choose the next simulation to run based on the stage scale, and return
     a list of instructions to run in this round.
     """
+    swarm_id = base.normalize_swarm_id_selection(swarm_id)
     if stage.scale_type == "molecular_dynamics":
         anchor_index_instruction = choose_params["anchor_index_instruction"]
         device_index = choose_params["device_index"]

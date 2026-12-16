@@ -386,7 +386,7 @@ class Mmvt_analyzer:
         final_message = "" if not use_json else {}
         for alpha, anchor in enumerate(model.anchors):
             if anchor_index_instruction != "any" \
-                    and str(alpha) != anchor_index_instruction:
+                    and str(alpha) not in anchor_index_instruction.split(","):
                 continue
             anchor_stats_anchor = self.anchor_stats_alpha_list[alpha]
             if anchor_stats_anchor is None:

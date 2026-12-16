@@ -10,6 +10,7 @@ import os
 
 import pytest
 
+import seekr.modules.base as base
 import seekr.run as run
 import seekr.modules.structures as structures
 
@@ -101,14 +102,69 @@ def test_extract_stage_index(seekr_prepared):
 
 
 def test_extract_anchor_index(seekr_prepared):
-    """'any' passes through; by-name and by-int resolve; unknown returns None."""
+    """'any' passes through; names, indices, and ranges resolve; invalid args raise."""
     model, _, _ = seekr_prepared
     assert run.extract_anchor_index(model, "any") == "any"
     if model.anchors:
         assert run.extract_anchor_index(model, model.anchors[0].name) == "0"
         assert run.extract_anchor_index(model, "0") == "0"
-    assert run.extract_anchor_index(model, "nonexistent") is None
+        if model.num_anchors >= 2:
+            assert run.extract_anchor_index(model, "0,1") == "0,1"
+            assert run.extract_anchor_index(model, "0-1") == "0,1"
+            assert run.extract_anchor_index(model, "1,0") == "0,1"
+            mixed = f"{model.anchors[0].name},1"
+            assert run.extract_anchor_index(model, mixed) == "0,1"
+        too_high = str(model.num_anchors)
+        with pytest.raises(ValueError):
+            run.extract_anchor_index(model, too_high)
+        with pytest.raises(ValueError):
+            run.extract_anchor_index(model, f"0-{model.num_anchors}")
+    with pytest.raises(ValueError):
+        run.extract_anchor_index(model, "nonexistent")
+    with pytest.raises(ValueError):
+        run.extract_anchor_index(model, "0,,1")
+    with pytest.raises(ValueError):
+        run.extract_anchor_index(model, "any,0")
 
+def test_construct_anchor_list_honors_ranges(seekr_prepared):
+    """Canonical range instructions keep only the selected MD anchors.
+    Unpartitioned stages still return the [None] sentinel, independent of
+    the anchor instruction.
+    """
+    from seekr.modules.scales import base as scales_base
+    model, _, scenario_name = seekr_prepared
+    unpartitioned_stage = next(
+        (s for s in model.stages
+         if s.scope == "unpartitioned"
+         and s.scale_type == "molecular_dynamics"),
+        None,
+    )
+    if unpartitioned_stage is not None:
+        assert scales_base.construct_anchor_or_unpartitioned_index_list(
+            model, unpartitioned_stage, "any") == [None]
+        assert scales_base.construct_anchor_or_unpartitioned_index_list(
+            model, unpartitioned_stage, "0") == [None]
+    stage = next(
+        (s for s in model.stages
+         if s.scope == "partitioned"
+         and s.scale_type == "molecular_dynamics"),
+        None,
+    )
+    if stage is None or model.num_anchors < 2:
+        pytest.skip(f"[{scenario_name}] needs a partitioned MD stage "
+                    "with at least two anchors")
+    md_indices = [
+        alpha for alpha, anchor in enumerate(model.anchors)
+        if "molecular_dynamics" in anchor.scale_types
+    ]
+    assert scales_base.construct_anchor_or_unpartitioned_index_list(
+        model, stage, "any") == md_indices
+    if 0 in md_indices:
+        assert scales_base.construct_anchor_or_unpartitioned_index_list(
+            model, stage, "0") == [0]
+    selected = [index for index in (0, 1) if index in md_indices]
+    assert scales_base.construct_anchor_or_unpartitioned_index_list(
+        model, stage, "0,1") == selected
 
 def test_run_single_anchor(seekr_run):
     """run() with anchor_arg='0' runs only that anchor without error."""
@@ -143,3 +199,18 @@ def test_rerun_bd_benchmark(hg_encounters_bd_run):
     """Re-running a BD stage with benchmark=True runs without error."""
     model, _ = hg_encounters_bd_run
     run.run(model, "bd", force_overwrite=True, benchmark=True)
+
+def test_normalize_swarm_id_selection():
+    """None means all swarms; ints and range strings become frozensets."""
+    assert base.normalize_swarm_id_selection(None) is None
+    assert base.normalize_swarm_id_selection(0) == frozenset([0])
+    assert base.normalize_swarm_id_selection("0") == frozenset([0])
+    assert base.normalize_swarm_id_selection("0,2,4") == frozenset([0, 2, 4])
+    assert base.normalize_swarm_id_selection("0-2,4") == frozenset([0, 1, 2, 4])
+    assert base.normalize_swarm_id_selection("2,0-2") == frozenset([0, 1, 2])
+    with pytest.raises(ValueError):
+        base.normalize_swarm_id_selection("0,,1")
+    with pytest.raises(ValueError):
+        base.normalize_swarm_id_selection("any")
+    with pytest.raises(ValueError):
+        base.normalize_swarm_id_selection(-1)

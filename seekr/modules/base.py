@@ -564,3 +564,81 @@ class State_point:
 
 Ensemble = typing.Union[NVT_ensemble, NPT_ensemble, NPT_membrane_ensemble, 
                         NVE_ensemble]
+
+_INTEGER_TOKEN_RE = re.compile(r"^\d+$")
+_INTEGER_RANGE_RE = re.compile(r"^(\d+)\s*-\s*(\d+)$")
+
+def parse_integer_selection(spec: str) -> list[int]:
+    """
+    Parse a comma-separated selection of non-negative integers.
+    Tokens may be a single integer or an inclusive range written as
+    ``start-end``. Whitespace around commas and around the dash is
+    ignored. Duplicate values are removed, and the result is sorted.
+    Parameters
+    ----------
+    spec : str
+        Selection string such as ``"0"``, ``"0,2,4"``, or ``"0-5,7"``.
+    Returns
+    -------
+    list[int]
+        Sorted unique indices described by ``spec``.
+    Raises
+    ------
+    ValueError
+        If ``spec`` is empty, contains an empty token, uses an open or
+        reversed range, or contains a token that is not a non-negative
+        integer or inclusive range.
+    """
+    spec = spec.strip()
+    if spec == "":
+        raise ValueError("Integer selection is empty.")
+    selected: set[int] = set()
+    for raw_token in spec.split(","):
+        token = raw_token.strip()
+        if token == "":
+            raise ValueError(
+                f"Empty token in integer selection: {spec!r}.")
+        range_match = _INTEGER_RANGE_RE.fullmatch(token)
+        if range_match is not None:
+            start = int(range_match.group(1))
+            end = int(range_match.group(2))
+            if start > end:
+                raise ValueError(
+                    f"Range start must be <= end in {token!r}.")
+            selected.update(range(start, end + 1))
+            continue
+        if _INTEGER_TOKEN_RE.fullmatch(token) is None:
+            raise ValueError(
+                f"Invalid integer selection token: {token!r}.")
+        selected.add(int(token))
+    return sorted(selected)
+
+def normalize_swarm_id_selection(
+        swarm_id: int | str | frozenset[int] | set[int] | None
+        ) -> frozenset[int] | None:
+    """
+    Resolve a swarm CLI/API argument to None (all swarms) or a frozenset
+    of swarm IDs.
+    Accepts None, a single integer, or a comma-separated selection with
+    inclusive ranges such as "0,2,4" or "0-5,6".
+    """
+    if swarm_id is None:
+        return None
+    if isinstance(swarm_id, frozenset):
+        return swarm_id
+    if isinstance(swarm_id, set):
+        return frozenset(swarm_id)
+    if isinstance(swarm_id, int):
+        if swarm_id < 0:
+            raise ValueError(
+                f"Invalid swarm_id argument {swarm_id!r}: must be >= 0.")
+        return frozenset([swarm_id])
+    if isinstance(swarm_id, str):
+        try:
+            return frozenset(parse_integer_selection(swarm_id))
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid swarm_id argument {swarm_id!r}: {exc}"
+            ) from exc
+    raise TypeError(
+        "swarm_id must be None, an int, a range string, or a set of ints.")

@@ -12,6 +12,7 @@ from seekr2.
 
 import argparse
 
+import seekr.modules.base as base
 import seekr.modules.structures as structures
 import seekr.modules.scales.runner as scales_runner
 import seekr.run as run
@@ -25,7 +26,7 @@ def status(
         instruction: str, 
         stage_arg: str = "all", 
         anchor_arg: str = "any", 
-        swarm_id: int | None = None,
+        swarm_id: int | str | None = None,
         print_json: bool = True
         ) -> str | dict:
     # Stage(s)
@@ -55,7 +56,8 @@ def status(
             stage_0_num_swarms = len(swarm_ids)
 
     anchor_index_instruction = run.extract_anchor_index(model, anchor_arg)
-    
+    swarm_id = base.normalize_swarm_id_selection(swarm_id)
+
     if print_json:
         message = {}
         if instruction in ["info", "all"]:
@@ -207,15 +209,21 @@ if __name__ == "__main__":
         help="The name or index of the stage to run.")
     argparser.add_argument(
         "-a", "--anchor", dest="anchor", type=str, default="any",
-        help="The name or index of the anchor whose simulation to start. "\
-            "or restart. The argument 'any' is allowed - which will run "\
-            "whichever anchors that still need to be finished for the "\
-            "specified anchor. Default: 'any'.")
+        help="The name, index, or index range of the anchor whose "\
+            "simulation to start or restart. Comma-separated lists and "\
+            "inclusive ranges are allowed, for example '0,2,4' or "\
+            "'0-5,6'. Names may be mixed with indices, for example "\
+            "'bound,0-2'. The argument 'any' is allowed - which will "\
+            "run whichever anchors that still need to be finished for "\
+            "the specified stage. Default: 'any'.")
     argparser.add_argument(
-        "-s", "--swarm_id", dest="swarm_id", type=int, default=None,
-        help="The swarm ID to run. This is only relevant for stages that "\
-            "use swarm sampling methods. If not specified, all swarm IDs "\
-            "that need to be run will be run. Default: None.",)
+        "-s", "--swarm_id", dest="swarm_id", type=str, default=None,
+        help="The swarm ID or swarm ID range to report. This is only "\
+            "relevant for stages that use swarm sampling methods. "\
+            "Comma-separated lists and inclusive ranges are allowed, "\
+            "for example '0,2,4' or '0-5,6'. If not specified, all "\
+            "swarm IDs that need to be run will be considered. "\
+            "Default: None.",)
     argparser.add_argument(
         "-j", "--json", dest="json", action="store_true", default=False,
         help="If specified, the status will be printed in JSON format.")

@@ -38,33 +38,73 @@ def extract_stage_index(
             return i
     return None
 
+def _anchor_index_for_name(
+        model: structures.Seekr_model,
+        name: str
+        ) -> int | None:
+    for alpha, anchor in enumerate(model.anchors):
+        if anchor.name == name:
+            return alpha
+    return None
+
 def extract_anchor_index(
         model: structures.Seekr_model, 
         anchor_arg: str
-        ) -> str | None:
+        ) -> str:
     """
-    Catch instructions that are not valid and throw an error.
+    Resolve an anchor CLI/API argument to "any" or a canonical
+    comma-separated list of anchor list indices.
+    Accepts "any", an exact anchor name, a single index, or a
+    comma-separated mix of names, indices, and inclusive ranges
+    such as "0,2,4" or "bound,0-5".
     """
     if anchor_arg == "any":
         return "any"
-    for alpha, anchor in enumerate(model.anchors):
-        if anchor.name == anchor_arg:
-            return str(alpha)
-    try:
-        int_anchor = int(anchor_arg)
-    except ValueError:
-        return None
-    if (int_anchor < model.num_anchors) and (int_anchor >= 0):
-        return str(int_anchor)
-    return None
+    
+    named_index = _anchor_index_for_name(model, anchor_arg)
+    if named_index is not None:
+        return str(named_index)
 
+    selected: set[int] = set()
+    for raw_token in anchor_arg.split(","):
+        token = raw_token.strip()
+        if token == "":
+            raise ValueError(
+                f"Invalid anchor argument {anchor_arg!r}: empty token.")
+        if token == "any":
+            raise ValueError(
+                f"Invalid anchor argument {anchor_arg!r}: "
+                "'any' cannot be combined with other tokens.")
+        named_index = _anchor_index_for_name(model, token)
+        if named_index is not None:
+            selected.add(named_index)
+            continue
+        try:
+            token_indices = base.parse_integer_selection(token)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid anchor argument {anchor_arg!r}: {exc}"
+            ) from exc
+        selected.update(token_indices)
+    if len(selected) == 0:
+        raise ValueError(
+            f"Invalid anchor argument {anchor_arg!r}: no anchors selected.")
+    out_of_range = sorted(
+        index for index in selected if index >= model.num_anchors)
+    if out_of_range:
+        raise ValueError(
+            f"Anchor argument {anchor_arg!r} includes index "
+            f"{out_of_range[0]}, which is outside 0.."
+            f"{model.num_anchors - 1}.")
+    return ",".join(str(index) for index in sorted(selected))
+    
 def run(
         model: structures.Seekr_model, 
         stage_arg: str, 
         anchor_arg: str = "any", 
         device_index: str | None = None, 
         force_overwrite: bool = False,
-        swarm_id: int | None = None,
+        swarm_id: int | str | None = None,
         benchmark: bool = False,
         use_cuPotential: bool = False
         ) -> None:
@@ -74,11 +114,7 @@ def run(
     stage = model.stages[stage_index]
     stage.load_sets_into_model(model)
     anchor_index_instruction = extract_anchor_index(model, anchor_arg)
-    if stage.scope == "partitioned":
-        # anchor_index only needs to be defined if the stage uses anchors.
-        assert anchor_index_instruction is not None, \
-            "Anchor argument must match a name or index of an anchor in "\
-            "the model."
+    swarm_id = base.normalize_swarm_id_selection(swarm_id)
     assert (device_index is None) \
         or (isinstance(device_index, str)), \
         "The device_index argument must be a string or None."
@@ -125,21 +161,26 @@ if __name__ == "__main__":
     argparser.add_argument(
         "model_file", metavar="MODEL_FILE", type=str, 
         help="The name of the model file for SEEKR calculation. This would "\
-        "be the JSON file generated in the prepare stage.")
+            "be the JSON file generated in the prepare stage.")
     argparser.add_argument(
         "stage", metavar="STAGE", type=str,
         help="The name or index of the stage to run.")
     argparser.add_argument(
         "-a", "--anchor", dest="anchor", type=str, default="any",
-        help="The name or index of the anchor whose simulation to start. "\
-            "or restart. The argument 'any' is allowed - which will run "\
-            "whichever anchors that still need to be finished for the "\
-            "specified stage. Default: 'any'.")
+        help="The name, index, or index range of the anchor whose "\
+            "simulation to start or restart. Comma-separated lists and "\
+            "inclusive ranges are allowed, for example '0,2,4' or "\
+            "'0-5,6'. Names may be mixed with indices, for example "\
+            "'bound,0-2'. The argument 'any' is allowed - which will "\
+            "run whichever anchors that still need to be finished for "\
+            "the specified stage. Default: 'any'.")
     argparser.add_argument(
-        "-s", "--swarm_id", dest="swarm_id", type=int, default=None,
-        help="The swarm ID to run. This is only relevant for stages that "\
-            "use swarm sampling methods. If not specified, all swarm IDs "\
-            "that need to be run will be run. Default: None.",)
+        "-s", "--swarm_id", dest="swarm_id", type=str, default=None,
+        help="The swarm ID or swarm ID range to run. This is only relevant "\
+            "for stages that use swarm sampling methods. Comma-separated "\
+            "lists and inclusive ranges are allowed, for example '0,2,4' "\
+            "or '0-5,7'. If not specified, all swarm IDs that need to be "\
+            "run will be run. Default: None.",)
     argparser.add_argument(
         "-c", "--device_index", dest="device_index", default=None,
         help="modify which CUDA (or other GPU platform) device_index to run "\
