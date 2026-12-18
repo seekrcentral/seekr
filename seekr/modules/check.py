@@ -36,9 +36,79 @@ MAX_BD_STUCK = 5
 AVOGADROS_NUMBER = 6.022e23
 RECURSION_LIMIT = 100000
 
+# Rings of 3-8 atoms. A host cavity is larger, so a guest inside it is not a hit.
+MIN_RING_SIZE, MAX_RING_SIZE = 3, 8
+MAX_RING_SPAN_NM = 0.5  # farther than this, the periodic box split the ring
+MAX_BOND_LENGTH_NM = 0.3
+PLANE_HEIGHT_EPS_NM = 1e-4
+
 def is_ion(atom) -> bool:
     """If a lone atom has no bonds, assume it's an ion."""
     return atom.n_bonds == 0
+
+def _load_mdtraj_topology(topology_filename: str) -> mdtraj.Topology:
+    ext = os.path.splitext(topology_filename)[1].lower()
+    if ext in {".prmtop", ".parm7", ".prm7"}:
+        return mdtraj.load_prmtop(topology_filename)
+    if ext == ".psf":
+        return mdtraj.load_psf(topology_filename)
+    return mdtraj.load(topology_filename).topology
+
+def _trajectory_from_positions_npz(
+        npz_filename: str,
+        topology_filename: str,
+        ) -> mdtraj.Trajectory:
+    """
+    One frame from positions.swarm_*.npz plus the MD topology file.
+    xyz and box are nanometers, matching engines/preparer.py.
+    """
+    topology = _load_mdtraj_topology(topology_filename)
+    with np.load(npz_filename) as data:
+        xyz = np.asarray(data["xyz"], dtype=np.float32)
+        box = np.asarray(data["box"], dtype=np.float64)
+    if xyz.ndim != 2 or xyz.shape[1] != 3:
+        raise Exception(
+            f"Positions archive {npz_filename} has xyz shape {xyz.shape}; "
+            "expected (n_atoms, 3).")
+    if xyz.shape[0] != topology.n_atoms:
+        raise Exception(
+            f"Atom count mismatch: {npz_filename} has {xyz.shape[0]} atoms, "
+            f"topology {topology_filename} has {topology.n_atoms}.")
+    traj = mdtraj.Trajectory(xyz.reshape(1, -1, 3), topology)
+    if box.size != 0:
+        traj.unitcell_vectors = np.reshape(box, (3, 3)).reshape(1, 3, 3)
+    return traj
+
+def _mdtraj_topology_filename(
+        model: structures.Seekr_model,
+        anchor_or_unpartitioned: structures.Anchor \
+            | engines_structures.MD_unpartitioned_settings,
+        stage: scale_md.Stage_md,
+        ) -> str:
+    md_engine = model.get_engine_by_scale_type("molecular_dynamics")
+    topo = None
+    initial_dir = None
+    if isinstance(anchor_or_unpartitioned, structures.Anchor):
+        topo = anchor_or_unpartitioned.scale_parameters_topology.get(
+            "molecular_dynamics")
+        initial = anchor_or_unpartitioned.stage_parameters.get("initial")
+        if topo is not None and initial is not None:
+            initial_dir = os.path.join(
+                model.directory, base.ANCHOR_SETS_DIR, stage.set_name,
+                anchor_or_unpartitioned.directory, initial["directory"])
+    if topo is None:
+        settings = md_engine.unpartitioned_settings
+        topo = settings.md_parameters_topology
+        initial = settings.stage_parameters["initial"]
+        assert initial is not None, \
+            "Unpartitioned settings have no initial stage."
+        initial_dir = os.path.join(
+            model.directory, settings.directory, initial["directory"])
+    topology_filename = engines_structures.resolve_mdtraj_topology(
+        topo, initial_dir)
+    assert topology_filename is not None and os.path.exists(topology_filename), \
+        f"Topology file not found: {topology_filename}"
+    return topology_filename
 
 def load_structure_with_mdtraj(
         model: structures.Seekr_model,
@@ -104,46 +174,23 @@ def load_structure_with_mdtraj(
     
     # TODO: load the model's md_parameters_topology
     else:
+        topology_filename = _mdtraj_topology_filename(
+            model, anchor_or_unpartitioned, stage)
         if mode == "pdb":
-            traj = mdtraj.load(input_positions_filename)
+            ext = os.path.splitext(input_positions_filename)[1].lower()
+            if ext == ".npz":
+                traj = _trajectory_from_positions_npz(
+                    input_positions_filename, topology_filename)
+            elif ext in {".pdb", ".gro"}:
+                traj = mdtraj.load(input_positions_filename)
+            else:
+                raise Exception(
+                    "Unsupported positions file for checks: "
+                    f"{input_positions_filename}")
         elif mode == "traj":
             if not len(traj_filenames) > 0:
-                # TODO: log this?
-                #warnings.warn("Empty mmvt trajectories were found in "\
-                #      "anchor: {}.".format(anchor.index))
                 return None
-            traj = mdtraj.load(traj_filenames, top=input_positions_filename)
-            raise Exception("TODO: must handle problem where MDtraj won't load "\
-                            "correct masses for system XML. Ref code below.")
-            """
-            full_system_filename = os.path.join(
-                building_directory, anchor.forcefield_params.system_filename)
-            with open(full_system_filename) as input:
-                system = openmm.XmlSerializer.deserialize(input.read())
-            for i, atom in enumerate(traj.top.atoms):
-                sys_particle_mass = system.getParticleMass(i).value_in_unit(unit.daltons)
-                md_element_mass = atom.element.mass
-                if not np.isclose(sys_particle_mass, 
-                                  md_element_mass, atol=ELEMENT_MASS_TOLERANCE):
-                    print("Mass mismatch for atom index {}: ".format(i)\
-                            +"mdtraj mass is {}, ".format(md_element_mass)\
-                            +"system mass is {}".format(sys_particle_mass))
-                    # Choose the closest element by mass
-                    md_closest_element = mdtraj.element.Element.getByMass(
-                        sys_particle_mass)
-                    mass_diff = abs(md_closest_element.mass - sys_particle_mass)
-                    if mass_diff < ELEMENT_MASS_TOLERANCE:
-                        print("Changing atom index {} element from ".format(i)\
-                                +f"{atom.element.symbol} to "\
-                                +f"{md_closest_element.symbol}")
-                        atom.element = md_closest_element
-                    else:
-                        # Create a new element with the correct mass
-                        particle_mass = sys_particle_mass
-                        print("Creating new element with symbol:", f"X{i}")
-                        new_element = mdtraj.element.Element(symbol=f"X{i}", name=f"X{i}", number=200+i, radius=atom.element.radius, mass=particle_mass.value_in_unit(unit.daltons))
-                        atom.element = new_element
-            """
+            traj = mdtraj.load(traj_filenames, top=topology_filename)
         return traj
 
 def get_first_available_anchor_md_stage_structure(
@@ -652,6 +699,159 @@ def check_for_stuck_BD(
                 return True
     return True
 
+def _rings_and_bonds(topology):
+    """Rings of 3-8 atoms, in cyclic order, and the unique bonds."""
+    neighbors = [[] for _ in range(topology.n_atoms)]
+    bonds = []
+    seen = set()
+    for atom1, atom2 in topology.bonds:
+        i, j = atom1.index, atom2.index
+        key = (i, j) if i < j else (j, i)
+        if key in seen:
+            continue
+        seen.add(key)
+        bonds.append(key)
+        neighbors[i].append(j)
+        neighbors[j].append(i)
+
+    def cycle_through(i, j):
+        parent = {i: None}
+        dist = {i: 0}
+        queue = collections.deque([i])
+        while queue:
+            node = queue.popleft()
+            if dist[node] >= MAX_RING_SIZE - 1:
+                continue
+            for nbr in neighbors[node]:
+                if (node == i and nbr == j) or nbr in dist:
+                    continue
+                parent[nbr] = node
+                dist[nbr] = dist[node] + 1
+                if nbr == j:
+                    cycle = []
+                    cur = j
+                    while cur is not None:
+                        cycle.append(cur)
+                        cur = parent[cur]
+                    cycle.reverse()
+                    return cycle
+                queue.append(nbr)
+        return None
+
+    rings = {}
+    for i, j in bonds:
+        cycle = cycle_through(i, j)
+        if cycle is not None and len(cycle) >= MIN_RING_SIZE:
+            rings.setdefault(frozenset(cycle), cycle)
+    return list(rings.values()), bonds
+
+def _point_in_polygon(x, y, polygon):
+    """Even-odd ray cast. The boundary is not interior."""
+    inside = False
+    j = len(polygon) - 1
+    for i in range(len(polygon)):
+        yi, yj = float(polygon[i, 1]), float(polygon[j, 1])
+        if (yi > y) != (yj > y):
+            xi, xj = float(polygon[i, 0]), float(polygon[j, 0])
+            if x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+                inside = not inside
+        j = i
+    return inside
+
+def find_ring_penetrations(traj, frame_indices=None):
+    """Bonds through a ring. Each hit is (frame, (atom_a, atom_b), ring atoms)."""
+    rings, bonds = _rings_and_bonds(traj.topology)
+    if not rings:
+        return []
+    n_frames = traj.n_frames
+    frames = range(n_frames) if frame_indices is None else [
+        i for i in frame_indices if 0 <= i < n_frames]
+    bond_array = np.asarray(bonds, dtype=int)
+    xyz_all = np.asarray(traj.xyz, dtype=np.float64)
+    hits = []
+    for ring in rings:
+        ring_index = np.asarray(ring, dtype=int)
+        in_ring = np.zeros(traj.n_atoms, dtype=bool)
+        in_ring[ring_index] = True
+        keep = bond_array[~(in_ring[bond_array[:, 0]] | in_ring[bond_array[:, 1]])]
+        if len(keep) == 0:
+            continue
+        ring_atoms = tuple(ring)
+        for frame in frames:
+            xyz = xyz_all[frame]
+            ring_xyz = xyz[ring_index]
+            centroid = ring_xyz.mean(axis=0)
+            centered = ring_xyz - centroid
+            span = float(np.linalg.norm(centered, axis=1).max())
+            if span > MAX_RING_SPAN_NM:
+                continue
+            _, singular, vh = np.linalg.svd(centered, full_matrices=False)
+            if singular.shape[0] < 2 or float(singular[1]) < 1e-8:
+                continue
+            basis, normal = vh[:2], vh[-1]
+            ring_2d = centered @ basis.T
+            p0, p1 = xyz[keep[:, 0]], xyz[keep[:, 1]]
+            short = np.linalg.norm(p1 - p0, axis=1) <= MAX_BOND_LENGTH_NM
+            cutoff = span + MAX_BOND_LENGTH_NM
+            near = ((np.linalg.norm(p0 - centroid, axis=1) <= cutoff)
+                    & (np.linalg.norm(p1 - centroid, axis=1) <= cutoff))
+            for k in np.flatnonzero(short & near):
+                h0 = float(np.dot(p0[k] - centroid, normal))
+                h1 = float(np.dot(p1[k] - centroid, normal))
+                if h0 * h1 >= 0 or abs(h0) <= PLANE_HEIGHT_EPS_NM \
+                        or abs(h1) <= PLANE_HEIGHT_EPS_NM:
+                    continue
+                t = h0 / (h0 - h1)
+                if not 0.0 < t < 1.0:
+                    continue
+                cross = (p0[k] + t * (p1[k] - p0[k]) - centroid) @ basis.T
+                if _point_in_polygon(float(cross[0]), float(cross[1]), ring_2d):
+                    hits.append((int(frame),
+                                 (int(keep[k, 0]), int(keep[k, 1])), ring_atoms))
+    return hits
+
+def check_ring_penetrations(model, mode="pdb"):
+    """Fail if a bond passes through a ring. "pdb" checks starting
+    structures; "traj" checks frame 0. Missing files are skipped."""
+    if model.using_toy() or not model.using_scale("molecular_dynamics"):
+        return True
+    passed = True
+    for stage in model.stages:
+        if stage.type != "md_stage":
+            continue
+        stage.load_sets_into_model(model)
+        if stage.scope == "unpartitioned":
+            targets = [model.get_engine_by_scale_type(
+                "molecular_dynamics").unpartitioned_settings]
+        else:
+            targets = [anchor for anchor in model.anchors
+                       if "molecular_dynamics" in anchor.scale_types]
+        set_name = stage.set_name or ""
+        for target in targets:
+            if target.stage_parameters.get(stage.name) is None:
+                continue
+            where = (f"anchor {target.index}"
+                     if isinstance(target, structures.Anchor)
+                     else "unpartitioned settings")
+            swarm_ids = target.get_starting_structure_swarm_ids(
+                model.directory, stage.input_stage_index, set_name) or [0]
+            for swarm_id in swarm_ids:
+                traj = load_structure_with_mdtraj(
+                    model, target, stage, swarm_id=swarm_id, mode=mode)
+                if traj is None or traj.n_frames == 0:
+                    continue
+                for frame, (i, j), ring in find_ring_penetrations(traj, [0]):
+                    atom_a, atom_b = traj.topology.atom(i), traj.topology.atom(j)
+                    print("CHECK FAILURE: bond "
+                          f"{atom_a.name} ({atom_a.residue.name}"
+                          f"{atom_a.residue.resSeq}, index {atom_a.index}) -- "
+                          f"{atom_b.name} ({atom_b.residue.name}"
+                          f"{atom_b.residue.resSeq}, index {atom_b.index}) "
+                          f"passes through ring {list(ring)} in {where}, "
+                          f"stage {stage.name}, swarm {swarm_id}, frame {frame}.")
+                    passed = False
+    return passed
+
 def check_pre_simulation_all(
         model, 
         silent: bool = False):
@@ -679,6 +879,7 @@ def check_pre_simulation_all(
         #check_passed_list.append(check_atom_selections_on_same_molecule(model))
         check_passed_list.append(check_atom_selections_MD_BD(model))
         check_passed_list.append(check_pqr_residues(model))
+        check_passed_list.append(check_ring_penetrations(model, mode="pdb"))
     else:
         # Checks for toy systems
         pass
@@ -741,6 +942,7 @@ def check_post_simulation_all(
         pass
     else:
         check_passed_list.append(check_mmvt_in_Voronoi_cell(model))
+        check_passed_list.append(check_ring_penetrations(model, mode="traj"))
     
     check_passed_list.append(check_for_stuck_BD(model))
     
