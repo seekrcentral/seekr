@@ -79,6 +79,34 @@ def _trajectory_from_positions_npz(
         traj.unitcell_vectors = np.reshape(box, (3, 3)).reshape(1, 3, 3)
     return traj
 
+def _trajectory_from_openmm_state(
+        state_filename: str,
+        topology_filename: str,
+        ) -> mdtraj.Trajectory:
+    """
+    One frame from an OpenMM State XML (.state or .xml) plus the MD topology.
+    Positions and box vectors are nanometers, matching engines/preparer.py.
+    """
+    import openmm
+    from openmm import unit
+
+    topology = _load_mdtraj_topology(topology_filename)
+    with open(state_filename, "r") as state_file:
+        state = openmm.XmlSerializer.deserialize(state_file.read())
+    xyz = np.asarray(
+        state.getPositions(asNumpy=True).value_in_unit(unit.nanometers),
+        dtype=np.float32)
+    traj = mdtraj.Trajectory(xyz.reshape(1, -1, 3), topology)
+    box_vectors = state.getPeriodicBoxVectors()
+    if box_vectors is not None:
+        box = np.array([
+            np.array(vector.value_in_unit(unit.nanometers))
+            for vector in box_vectors
+        ], dtype=np.float64)
+        if box.size != 0 and np.all(np.linalg.norm(box, axis=1) > 0.0):
+            traj.unitcell_vectors = box.reshape(1, 3, 3)
+    return traj
+
 def _mdtraj_topology_filename(
         model: structures.Seekr_model,
         anchor_or_unpartitioned: structures.Anchor \
@@ -180,6 +208,9 @@ def load_structure_with_mdtraj(
             ext = os.path.splitext(input_positions_filename)[1].lower()
             if ext == ".npz":
                 traj = _trajectory_from_positions_npz(
+                    input_positions_filename, topology_filename)
+            elif ext in {".state", ".xml"}:
+                traj = _trajectory_from_openmm_state(
                     input_positions_filename, topology_filename)
             elif ext in {".pdb", ".gro"}:
                 traj = mdtraj.load(input_positions_filename)
@@ -810,6 +841,7 @@ def find_ring_penetrations(traj, frame_indices=None):
                                  (int(keep[k, 0]), int(keep[k, 1])), ring_atoms))
     return hits
 
+# TODO: this check is AI-generated, review and condense by hand.
 def check_ring_penetrations(model, mode="pdb"):
     """Fail if a bond passes through a ring. "pdb" checks starting
     structures; "traj" checks frame 0. Missing files are skipped."""
