@@ -841,6 +841,122 @@ def find_ring_penetrations(traj, frame_indices=None):
                                  (int(keep[k, 0]), int(keep[k, 1])), ring_atoms))
     return hits
 
+def _residue_atom(residue, name):
+    try:
+        return residue.atom(name).index
+    except KeyError:
+        return None
+
+def _bonds_intact(xyz, indices):
+    """False when a periodic image has split this dihedral."""
+    for a, b in zip(indices, indices[1:]):
+        if np.linalg.norm(xyz[a] - xyz[b]) > MAX_BOND_LENGTH_NM:
+            return False
+    return True
+
+def find_stereo_problems(traj, frame_indices=None):
+    """L alpha carbons, L Ile/Thr beta carbons, and non-Pro trans peptides.
+
+    Each problem is (frame, message). A center is skipped when an atom is
+    missing or the periodic box has split one of its bonds. Glycine has no
+    CB and is not an alpha-carbon check. A peptide into proline may be cis.
+    """
+    n_frames = traj.n_frames
+    frames = range(n_frames) if frame_indices is None else [
+        i for i in frame_indices if 0 <= i < n_frames]
+    xyz_all = np.asarray(traj.xyz, dtype=np.float64)
+    bonded = set()
+    for atom1, atom2 in traj.topology.bonds:
+        bonded.add((atom1.index, atom2.index))
+        bonded.add((atom2.index, atom1.index))
+
+    # (residue label, atom indices, failure text). L centers have a negative
+    # dihedral: N-CA-C-CB, CA-CB-CG1-CG2 (Ile), CA-CB-OG1-CG2 (Thr).
+    centers = []
+    for residue in traj.topology.residues:
+        if residue.name != "GLY":
+            idx = [_residue_atom(residue, n) for n in ("N", "CA", "C", "CB")]
+            if None not in idx:
+                centers.append((str(residue), idx, "CA is not L"))
+        if residue.name in ("ILE", "THR"):
+            names = (("CA", "CB", "CG1", "CG2") if residue.name == "ILE"
+                     else ("CA", "CB", "OG1", "CG2"))
+            idx = [_residue_atom(residue, n) for n in names]
+            if None not in idx:
+                centers.append((str(residue), idx, "CB is not L"))
+
+    peptides = []
+    residues = list(traj.topology.residues)
+    for r1, r2 in zip(residues, residues[1:]):
+        if r1.chain.index != r2.chain.index or r2.name == "PRO":
+            continue
+        c_index = _residue_atom(r1, "C")
+        n_index = _residue_atom(r2, "N")
+        if c_index is None or n_index is None or (c_index, n_index) not in bonded:
+            continue
+        idx = [_residue_atom(r1, "CA"), c_index, n_index, _residue_atom(r2, "CA")]
+        if None not in idx:
+            peptides.append((f"{r1}-{r2}", idx))
+
+    problems = []
+    for frame in frames:
+        xyz = xyz_all[frame]
+        live = [(label, idx, text) for label, idx, text in centers
+                if _bonds_intact(xyz, idx)]
+        if live:
+            angles = mdtraj.compute_dihedrals(
+                traj[frame], [idx for _, idx, _ in live])[0]
+            for (label, idx, text), angle in zip(live, angles):
+                if angle >= 0.0:
+                    problems.append((int(frame), f"{label} {text}"))
+        live_pep = [(label, idx) for label, idx in peptides
+                    if _bonds_intact(xyz, idx)]
+        if live_pep:
+            omegas = mdtraj.compute_dihedrals(
+                traj[frame], [idx for _, idx in live_pep])[0]
+            for (label, idx), omega in zip(live_pep, omegas):
+                if abs(omega) < np.pi / 2:
+                    problems.append((int(frame), f"cis peptide {label}"))
+    return problems
+
+def check_protein_stereochemistry(model, mode="pdb"):
+    """Fail on a D amino acid, an inverted Ile/Thr CB, or a non-Pro cis
+    peptide. "pdb" checks starting structures; "traj" checks frame 0.
+    Missing files are skipped."""
+    if model.using_toy() or not model.using_scale("molecular_dynamics"):
+        return True
+    passed = True
+    for stage in model.stages:
+        if stage.type != "md_stage":
+            continue
+        stage.load_sets_into_model(model)
+        if stage.scope == "unpartitioned":
+            targets = [model.get_engine_by_scale_type(
+                "molecular_dynamics").unpartitioned_settings]
+        else:
+            targets = [anchor for anchor in model.anchors
+                       if "molecular_dynamics" in anchor.scale_types]
+        set_name = stage.set_name or ""
+        for target in targets:
+            if target.stage_parameters.get(stage.name) is None:
+                continue
+            where = (f"anchor {target.index}"
+                     if isinstance(target, structures.Anchor)
+                     else "unpartitioned settings")
+            swarm_ids = target.get_starting_structure_swarm_ids(
+                model.directory, stage.input_stage_index, set_name) or [0]
+            for swarm_id in swarm_ids:
+                traj = load_structure_with_mdtraj(
+                    model, target, stage, swarm_id=swarm_id, mode=mode)
+                if traj is None or traj.n_frames == 0:
+                    continue
+                for frame, message in find_stereo_problems(traj, [0]):
+                    print("CHECK FAILURE: "
+                          f"{message} in {where}, stage {stage.name}, "
+                          f"swarm {swarm_id}, frame {frame}.")
+                    passed = False
+    return passed
+
 # TODO: this check is AI-generated, review and condense by hand.
 def check_ring_penetrations(model, mode="pdb"):
     """Fail if a bond passes through a ring. "pdb" checks starting
@@ -912,6 +1028,7 @@ def check_pre_simulation_all(
         check_passed_list.append(check_atom_selections_MD_BD(model))
         check_passed_list.append(check_pqr_residues(model))
         check_passed_list.append(check_ring_penetrations(model, mode="pdb"))
+        check_passed_list.append(check_protein_stereochemistry(model, mode="pdb"))
     else:
         # Checks for toy systems
         pass
@@ -975,6 +1092,7 @@ def check_post_simulation_all(
     else:
         check_passed_list.append(check_mmvt_in_Voronoi_cell(model))
         check_passed_list.append(check_ring_penetrations(model, mode="traj"))
+        check_passed_list.append(check_protein_stereochemistry(model, mode="traj"))
     
     check_passed_list.append(check_for_stuck_BD(model))
     

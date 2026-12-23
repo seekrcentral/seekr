@@ -353,7 +353,7 @@ def choose_next_simulation_swarm_structure_to_reporter_logistic(
         run_instructions.append(run_instruction)
     return run_instructions
 
-def _get_topology_file(
+def get_topology_file(
         model: "Seekr_model",
         md_engine: typing.Any,
         input_stage: typing.Any,
@@ -510,7 +510,7 @@ def do_run_instruction_swarm_structure_to_reporter_logistic(
     loaded = [load_positions_nm(path) for path in paths]
     xyz = np.stack([positions for positions, _ in loaded])
     boxes = [box for _, box in loaded]
-    topology_file = _get_topology_file(model, md_engine, input_stage, running_dir)
+    topology_file = get_topology_file(model, md_engine, input_stage, running_dir)
     topology = mdtraj.load(topology_file).topology
     traj = mdtraj.Trajectory(xyz, topology)
     if all(b is not None for b in boxes):

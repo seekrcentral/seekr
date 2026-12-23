@@ -49,6 +49,77 @@ def test_ring_penetrations():
         _ring_trajectory(9, [(0.0, 0.0, -0.1), (0.0, 0.0, 0.1)])) == []
 
 
+def _residue_trajectory(residues, bonds=()):
+    """residues: list of (name, {atom name: xyz}). bonds: pairs of atom indices."""
+    topology = mdtraj.Topology()
+    chain = topology.add_chain()
+    xyz = []
+    atoms = []
+    for name, coords in residues:
+        residue = topology.add_residue(name, chain)
+        for atom_name, point in coords.items():
+            element = mdtraj.element.nitrogen if atom_name == "N" else (
+                mdtraj.element.oxygen if atom_name.startswith("O")
+                else mdtraj.element.carbon)
+            atoms.append(topology.add_atom(atom_name, element, residue))
+            xyz.append(point)
+    for i, j in bonds:
+        topology.add_bond(atoms[i], atoms[j])
+    return mdtraj.Trajectory(np.asarray([xyz], dtype=np.float32), topology)
+
+def _mirror_cb(coords):
+    """Reflect CB through the plane of N, CA, and C."""
+    n, ca, c, cb = (np.asarray(coords[k], dtype=float) for k in ("N", "CA", "C", "CB"))
+    normal = np.cross(n - ca, c - ca)
+    normal /= np.linalg.norm(normal)
+    mirrored = dict(coords)
+    mirrored["CB"] = cb - 2.0 * np.dot(cb - ca, normal) * normal
+    return mirrored
+
+# Coordinates from PDB 1CRN, an L protein.
+_ALA = {"N": [0.5606, 0.4546, 1.1941], "CA": [0.5598, 0.5767, 1.1082],
+        "C": [0.6441, 0.5527, 0.9850], "CB": [0.6022, 0.6977, 1.1891]}
+_ILE = {"N": [0.8881, 0.3075, 1.4358], "CA": [0.8912, 0.2083, 1.3258],
+        "C": [0.7581, 0.2090, 1.2506], "CB": [0.9207, 0.0677, 1.3924],
+        "CG1": [1.0714, 0.0702, 1.4312], "CG2": [0.8811, -0.0477, 1.2969]}
+_THR = {"N": [1.7047, 1.4099, 0.3625], "CA": [1.6967, 1.2784, 0.4338],
+        "C": [1.5685, 1.2755, 0.5133], "CB": [1.8170, 1.2703, 0.5337],
+        "OG1": [1.9334, 1.2829, 0.4463], "CG2": [1.8150, 1.1546, 0.6304]}
+
+def test_protein_stereochemistry():
+    assert check.find_stereo_problems(_residue_trajectory([("ALA", _ALA)])) == []
+    assert check.find_stereo_problems(
+        _residue_trajectory([("ALA", _mirror_cb(_ALA))]))
+    assert check.find_stereo_problems(_residue_trajectory([
+        ("GLY", {"N": [0.0, 0.0, 0.0], "CA": [0.14, 0.0, 0.0],
+                 "C": [0.20, 0.12, 0.0]})])) == []
+
+    assert check.find_stereo_problems(_residue_trajectory([("ILE", _ILE)])) == []
+    ile_flip = dict(_ILE)
+    ile_flip["CG1"], ile_flip["CG2"] = _ILE["CG2"], _ILE["CG1"]
+    assert check.find_stereo_problems(_residue_trajectory([("ILE", ile_flip)]))
+    assert check.find_stereo_problems(_residue_trajectory([("THR", _THR)])) == []
+    thr_flip = dict(_THR)
+    thr_flip["OG1"], thr_flip["CG2"] = _THR["CG2"], _THR["OG1"]
+    assert check.find_stereo_problems(_residue_trajectory([("THR", thr_flip)]))
+
+    trans = _residue_trajectory([
+        ("ALA", {"CA": [-0.12, 0.10, 0.0], "C": [0.0, 0.0, 0.0]}),
+        ("ALA", {"N": [0.13, 0.0, 0.0], "CA": [0.20, -0.10, 0.0]}),
+    ], bonds=[(1, 2)])
+    cis = _residue_trajectory([
+        ("ALA", {"CA": [-0.12, 0.10, 0.0], "C": [0.0, 0.0, 0.0]}),
+        ("ALA", {"N": [0.13, 0.0, 0.0], "CA": [0.20, 0.10, 0.0]}),
+    ], bonds=[(1, 2)])
+    cis_pro = _residue_trajectory([
+        ("ALA", {"CA": [-0.12, 0.10, 0.0], "C": [0.0, 0.0, 0.0]}),
+        ("PRO", {"N": [0.13, 0.0, 0.0], "CA": [0.20, 0.10, 0.0]}),
+    ], bonds=[(1, 2)])
+    assert check.find_stereo_problems(trans) == []
+    assert check.find_stereo_problems(cis)
+    assert check.find_stereo_problems(cis_pro) == []
+
+
 def test_check_pre_simulation_all(seekr_prepared):
     """check_pre_simulation_all() must not raise for any prepared scenario."""
     model, _, scenario_name = seekr_prepared
