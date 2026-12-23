@@ -7,6 +7,7 @@ Run pre- and post-simulation checks on the SEEKR model.
 
 import os
 import sys
+import re
 import glob
 import typing
 import argparse
@@ -138,21 +139,80 @@ def _mdtraj_topology_filename(
         f"Topology file not found: {topology_filename}"
     return topology_filename
 
+def _stage_check_directory(
+        model: structures.Seekr_model,
+        anchor_or_unpartitioned: structures.Anchor \
+            | engines_structures.MD_unpartitioned_settings,
+        stage: scale_md.Stage_md,
+        ) -> str:
+    """Directory that holds one stage's structures for an anchor or unpartitioned settings."""
+    stage_directory = anchor_or_unpartitioned.stage_parameters[stage.name]["directory"]
+    if isinstance(anchor_or_unpartitioned, structures.Anchor):
+        set_name = stage.set_name or base.PREPARE_SET_NAME
+        return os.path.join(
+            model.directory, base.ANCHOR_SETS_DIR, set_name,
+            anchor_or_unpartitioned.directory, stage_directory)
+    return os.path.join(
+        model.directory, anchor_or_unpartitioned.directory, stage_directory)
+
+def _position_trajectory_filenames(
+        directory: str,
+        stage: scale_md.Stage_md,
+        swarm_id: int,
+        ) -> list[str]:
+    """Restart files from this stage's position reporters, in time order.
+
+    Uses the same name pattern as the logistic reporter reader:
+    ``{basename}*.swarm_{id}.{reporter.name}.{extension}``. A reporter
+    with no atom subset is preferred when more than one position
+    reporter wrote files.
+    """
+    basename = stage.sampling_method.get_output_positions_basename_noext()
+    reporters = [reporter for reporter in stage.reporters
+                 if reporter.type == "position"]
+    reporters.sort(key=lambda reporter: reporter.atom_subset is not None)
+    for reporter in reporters:
+        pattern = (f"{basename}*.swarm_{swarm_id}."
+                   f"{reporter.name}.{reporter.get_reporter_extension()}")
+        names = [path for path in base.glob_or([pattern], directory)
+                 if os.path.getsize(path) > 0]
+        if names:
+            return sorted(names)
+    return []
+
+def _load_reporter_trajectory(
+        traj_filenames: list[str],
+        topology,
+        last_frame_only: bool,
+        ) -> mdtraj.Trajectory:
+    ext = os.path.splitext(traj_filenames[0])[1].lower()
+    if ext != ".pdb":
+        # Subset DCD/XTC reporters write <stem>.topology.pdb beside the file.
+        companion = os.path.splitext(traj_filenames[0])[0] + ".topology.pdb"
+        if os.path.exists(companion):
+            topology = companion
+    top = None if ext == ".pdb" else topology
+    if not last_frame_only:
+        return mdtraj.load(traj_filenames, top=top)
+    last_file = traj_filenames[-1]
+    last_index = len(mdtraj.open(last_file)) - 1
+    return mdtraj.load_frame(last_file, last_index, top=top)
+
 def load_structure_with_mdtraj(
         model: structures.Seekr_model,
         anchor_or_unpartitioned: structures.Anchor \
             | engines_structures.MD_unpartitioned_settings,
         stage: scale_md.Stage_md,
         swarm_id: int = 0,
-        mode: str = "pdb"
+        mode: str = "pdb",
+        last_frame_only: bool = False,
         ) -> mdtraj.Trajectory | None:
     """
     Given the simulation inputs, load an anchor's structure for one of
     the checks and return the mdtraj Trajectory() object.
     """
-    full_directory = os.path.join(
-        model.directory, anchor_or_unpartitioned.directory,
-        anchor_or_unpartitioned.stage_parameters[stage.name]["directory"])
+    full_directory = _stage_check_directory(
+        model, anchor_or_unpartitioned, stage)
     input_positions_filenames \
         = anchor_or_unpartitioned.get_positions_full_paths(
             model.directory, stage.input_stage_index, stage.set_name, swarm_id)
@@ -161,23 +221,15 @@ def load_structure_with_mdtraj(
     assert len(input_positions_filenames) == 1, \
         "Only one input structure is allowed per anchor."
     input_positions_filename = input_positions_filenames[0]
+    traj_filenames: list[str] = []
     if mode == "pdb":
         pass
     
     elif mode == "traj":
-        traj_glob = os.path.join(full_directory, f"*.swarm_{swarm_id}.dcd")
-        traj_filenames = glob.glob(traj_glob)
+        traj_filenames = _position_trajectory_filenames(
+            full_directory, stage, swarm_id)
         if len(traj_filenames) == 0:
             return None
-        
-        # search for and remove any empty trajectory files
-        indices_to_pop = []
-        for i, mmvt_traj_filename in enumerate(traj_filenames):
-            if os.path.getsize(mmvt_traj_filename) == 0:
-                indices_to_pop.append(i)
-        
-        for i in indices_to_pop[::-1]:
-            traj_filenames.pop(i)
     else:
         raise Exception("Check mode not implemented: {}".format(mode))
         
@@ -196,7 +248,8 @@ def load_structure_with_mdtraj(
                 #      "anchor: {}.".format(anchor.index))
                 return None
                 
-            traj = mdtraj.load(traj_filenames, top=pdb_filename)
+            traj = _load_reporter_trajectory(
+                traj_filenames, pdb_filename, last_frame_only)
             
         return traj
     
@@ -221,7 +274,8 @@ def load_structure_with_mdtraj(
         elif mode == "traj":
             if not len(traj_filenames) > 0:
                 return None
-            traj = mdtraj.load(traj_filenames, top=topology_filename)
+            traj = _load_reporter_trajectory(
+                traj_filenames, topology_filename, last_frame_only)
         return traj
 
 def get_first_available_anchor_md_stage_structure(
@@ -690,6 +744,11 @@ def check_mmvt_in_Voronoi_cell(
             traj = load_structure_with_mdtraj(model, anchor, stage, mode="traj")
             if traj is None:
                 continue
+            # CV atom indices refer to the full system, not a reporter subset.
+            full_topology = _load_mdtraj_topology(
+                _mdtraj_topology_filename(model, anchor, stage))
+            if traj.n_atoms != full_topology.n_atoms:
+                continue
             for frame_index in range(traj.n_frames):
                 for milestone in anchor.milestones:
                     result = cv_structures.check_mdtraj_within_boundary(
@@ -919,85 +978,116 @@ def find_stereo_problems(traj, frame_indices=None):
                     problems.append((int(frame), f"cis peptide {label}"))
     return problems
 
-def check_protein_stereochemistry(model, mode="pdb"):
-    """Fail on a D amino acid, an inverted Ile/Thr CB, or a non-Pro cis
-    peptide. "pdb" checks starting structures; "traj" checks frame 0.
-    Missing files are skipped."""
-    if model.using_toy() or not model.using_scale("molecular_dynamics"):
-        return True
-    passed = True
-    for stage in model.stages:
-        if stage.type != "md_stage":
+def _md_check_targets(model, stage):
+    if stage.scope == "unpartitioned":
+        return [model.get_engine_by_scale_type(
+            "molecular_dynamics").unpartitioned_settings]
+    return [anchor for anchor in model.anchors
+            if "molecular_dynamics" in anchor.scale_types]
+
+def _swarm_ids_for_geometry_check(model, target, stage, mode):
+    """Every swarm member: starting-structure ids, plus trajectory ids."""
+    set_name = stage.set_name or ""
+    swarm_ids = set(target.get_starting_structure_swarm_ids(
+        model.directory, stage.input_stage_index, set_name) or [0])
+    if mode == "traj":
+        directory = _stage_check_directory(model, target, stage)
+        for path in glob.glob(os.path.join(directory, "*swarm_*")):
+            match = re.search(r"swarm_(\d+)", os.path.basename(path))
+            if match:
+                swarm_ids.add(int(match.group(1)))
+    return sorted(swarm_ids)
+
+def _md_stage_has_trajectory(model, stage) -> bool:
+    stage.load_sets_into_model(model)
+    for target in _md_check_targets(model, stage):
+        if target.stage_parameters.get(stage.name) is None:
             continue
+        directory = _stage_check_directory(model, target, stage)
+        for swarm_id in _swarm_ids_for_geometry_check(
+                model, target, stage, "traj"):
+            if _position_trajectory_filenames(directory, stage, swarm_id):
+                return True
+    return False
+
+def _geometry_check_stages(model, mode, last_trajectory_only):
+    stages = [stage for stage in model.stages if stage.type == "md_stage"]
+    if mode != "traj" or not last_trajectory_only:
+        return stages
+    last = None
+    for stage in stages:
+        if _md_stage_has_trajectory(model, stage):
+            last = stage
+    return [] if last is None else [last]
+
+def _iter_geometry_structures(model, mode, last_trajectory_only):
+    """Yield (stage, where, swarm_id, traj, frame) for ring and stereo checks."""
+    last_only = mode == "traj" and last_trajectory_only
+    for stage in _geometry_check_stages(model, mode, last_trajectory_only):
         stage.load_sets_into_model(model)
-        if stage.scope == "unpartitioned":
-            targets = [model.get_engine_by_scale_type(
-                "molecular_dynamics").unpartitioned_settings]
-        else:
-            targets = [anchor for anchor in model.anchors
-                       if "molecular_dynamics" in anchor.scale_types]
-        set_name = stage.set_name or ""
-        for target in targets:
+        for target in _md_check_targets(model, stage):
             if target.stage_parameters.get(stage.name) is None:
                 continue
             where = (f"anchor {target.index}"
                      if isinstance(target, structures.Anchor)
                      else "unpartitioned settings")
-            swarm_ids = target.get_starting_structure_swarm_ids(
-                model.directory, stage.input_stage_index, set_name) or [0]
-            for swarm_id in swarm_ids:
+            for swarm_id in _swarm_ids_for_geometry_check(
+                    model, target, stage, mode):
                 traj = load_structure_with_mdtraj(
-                    model, target, stage, swarm_id=swarm_id, mode=mode)
+                    model, target, stage, swarm_id=swarm_id, mode=mode,
+                    last_frame_only=last_only)
                 if traj is None or traj.n_frames == 0:
                     continue
-                for frame, message in find_stereo_problems(traj, [0]):
-                    print("CHECK FAILURE: "
-                          f"{message} in {where}, stage {stage.name}, "
-                          f"swarm {swarm_id}, frame {frame}.")
-                    passed = False
+                if last_only:
+                    filenames = _position_trajectory_filenames(
+                        _stage_check_directory(model, target, stage),
+                        stage, swarm_id)
+                    frame = sum(len(mdtraj.open(name)) for name in filenames) - 1
+                    yield stage, where, swarm_id, traj, frame
+                else:
+                    yield stage, where, swarm_id, traj, 0
+
+def check_protein_stereochemistry(model, mode="pdb", last_trajectory_only=True):
+    """Fail on a D amino acid, an inverted Ile/Thr CB, or a non-Pro cis
+    peptide. "pdb" checks starting structures. "traj" checks trajectories.
+    If last_trajectory_only is True, "traj" checks only the last frame of
+    the last stage that has a trajectory, for every swarm member. Missing
+    files are skipped."""
+    if model.using_toy() or not model.using_scale("molecular_dynamics"):
+        return True
+    passed = True
+    for stage, where, swarm_id, traj, frame in _iter_geometry_structures(
+            model, mode, last_trajectory_only):
+        check_frame = 0 if (mode == "traj" and last_trajectory_only) else frame
+        for _, message in find_stereo_problems(traj, [check_frame]):
+            print("CHECK FAILURE: "
+                  f"{message} in {where}, stage {stage.name}, "
+                  f"swarm {swarm_id}, frame {frame}.")
+            passed = False
     return passed
 
 # TODO: this check is AI-generated, review and condense by hand.
-def check_ring_penetrations(model, mode="pdb"):
+def check_ring_penetrations(model, mode="pdb", last_trajectory_only=True):
     """Fail if a bond passes through a ring. "pdb" checks starting
-    structures; "traj" checks frame 0. Missing files are skipped."""
+    structures. "traj" checks trajectories. If last_trajectory_only is
+    True, "traj" checks only the last frame of the last stage that has a
+    trajectory, for every swarm member. Missing files are skipped."""
     if model.using_toy() or not model.using_scale("molecular_dynamics"):
         return True
     passed = True
-    for stage in model.stages:
-        if stage.type != "md_stage":
-            continue
-        stage.load_sets_into_model(model)
-        if stage.scope == "unpartitioned":
-            targets = [model.get_engine_by_scale_type(
-                "molecular_dynamics").unpartitioned_settings]
-        else:
-            targets = [anchor for anchor in model.anchors
-                       if "molecular_dynamics" in anchor.scale_types]
-        set_name = stage.set_name or ""
-        for target in targets:
-            if target.stage_parameters.get(stage.name) is None:
-                continue
-            where = (f"anchor {target.index}"
-                     if isinstance(target, structures.Anchor)
-                     else "unpartitioned settings")
-            swarm_ids = target.get_starting_structure_swarm_ids(
-                model.directory, stage.input_stage_index, set_name) or [0]
-            for swarm_id in swarm_ids:
-                traj = load_structure_with_mdtraj(
-                    model, target, stage, swarm_id=swarm_id, mode=mode)
-                if traj is None or traj.n_frames == 0:
-                    continue
-                for frame, (i, j), ring in find_ring_penetrations(traj, [0]):
-                    atom_a, atom_b = traj.topology.atom(i), traj.topology.atom(j)
-                    print("CHECK FAILURE: bond "
-                          f"{atom_a.name} ({atom_a.residue.name}"
-                          f"{atom_a.residue.resSeq}, index {atom_a.index}) -- "
-                          f"{atom_b.name} ({atom_b.residue.name}"
-                          f"{atom_b.residue.resSeq}, index {atom_b.index}) "
-                          f"passes through ring {list(ring)} in {where}, "
-                          f"stage {stage.name}, swarm {swarm_id}, frame {frame}.")
-                    passed = False
+    for stage, where, swarm_id, traj, frame in _iter_geometry_structures(
+            model, mode, last_trajectory_only):
+        check_frame = 0 if (mode == "traj" and last_trajectory_only) else frame
+        for _, (i, j), ring in find_ring_penetrations(traj, [check_frame]):
+            atom_a, atom_b = traj.topology.atom(i), traj.topology.atom(j)
+            print("CHECK FAILURE: bond "
+                  f"{atom_a.name} ({atom_a.residue.name}"
+                  f"{atom_a.residue.resSeq}, index {atom_a.index}) -- "
+                  f"{atom_b.name} ({atom_b.residue.name}"
+                  f"{atom_b.residue.resSeq}, index {atom_b.index}) "
+                  f"passes through ring {list(ring)} in {where}, "
+                  f"stage {stage.name}, swarm {swarm_id}, frame {frame}.")
+            passed = False
     return passed
 
 def check_pre_simulation_all(
@@ -1065,6 +1155,7 @@ def check_pre_simulation_all(
 def check_post_simulation_all(
         model: structures.Seekr_model,
         silent: bool = False,
+        last_trajectory_only: bool = True,
         ) -> None:
     """
     After the completion of the run stage, check simulation files
@@ -1076,10 +1167,10 @@ def check_post_simulation_all(
     model : Seekr_model()
         The seekr model object containing all calculation information.
     
-    long_check : bool, Default False
-        Whether to conduct a detailed check of post-simulation outputs.
-        If set to True, the checks are likely to take a significantly
-        longer amount of time, but is more likely to detect problems.
+    last_trajectory_only : bool, Default True
+        If True, ring penetration and geometry checks use only the last
+        frame of the last stage that has a trajectory, for every swarm
+        member. If False, those checks run on frame 0 of every MD stage.
     
     Returns:
     None
@@ -1091,8 +1182,10 @@ def check_post_simulation_all(
         pass
     else:
         check_passed_list.append(check_mmvt_in_Voronoi_cell(model))
-        check_passed_list.append(check_ring_penetrations(model, mode="traj"))
-        check_passed_list.append(check_protein_stereochemistry(model, mode="traj"))
+        check_passed_list.append(check_ring_penetrations(
+            model, mode="traj", last_trajectory_only=last_trajectory_only))
+        check_passed_list.append(check_protein_stereochemistry(
+            model, mode="traj", last_trajectory_only=last_trajectory_only))
     
     check_passed_list.append(check_for_stuck_BD(model))
     

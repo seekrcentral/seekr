@@ -47,6 +47,12 @@ def test_ring_penetrations():
     assert check.find_ring_penetrations(_ring_trajectory(6, [])) == []
     assert check.find_ring_penetrations(
         _ring_trajectory(9, [(0.0, 0.0, -0.1), (0.0, 0.0, 0.1)])) == []
+    clean = _ring_trajectory(6, [(0.3, 0.0, -0.1), (0.3, 0.0, 0.1)])
+    threaded = _ring_trajectory(6, [(0.0, 0.0, -0.1), (0.0, 0.0, 0.1)])
+    two_frames = clean.join(threaded)
+    assert check.find_ring_penetrations(two_frames, [0]) == []
+    last_hits = check.find_ring_penetrations(two_frames, [two_frames.n_frames - 1])
+    assert len(last_hits) == 1 and last_hits[0][0] == 1
 
 
 def _residue_trajectory(residues, bonds=()):
