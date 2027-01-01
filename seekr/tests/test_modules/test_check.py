@@ -53,6 +53,23 @@ def test_ring_penetrations():
     assert check.find_ring_penetrations(two_frames, [0]) == []
     last_hits = check.find_ring_penetrations(two_frames, [two_frames.n_frames - 1])
     assert len(last_hits) == 1 and last_hits[0][0] == 1
+    water = mdtraj.Topology()
+    chain = water.add_chain()
+    residue = water.add_residue("HOH", chain)
+    atoms = [water.add_atom(name, element, residue) for name, element in (
+        ("O", mdtraj.element.oxygen), ("H1", mdtraj.element.hydrogen),
+        ("H2", mdtraj.element.hydrogen))]
+    water.add_bond(atoms[0], atoms[1])
+    water.add_bond(atoms[0], atoms[2])
+    water.add_bond(atoms[1], atoms[2])
+    water_xyz = np.array([[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]]],
+                         dtype=np.float32)
+    rings, bonds = check._rings_and_bonds(water)
+    assert rings == [] and len(bonds) == 3
+    assert check.find_ring_penetrations(mdtraj.Trajectory(water_xyz, water)) == []
+    ring = _ring_trajectory(6, [(0.0, 0.0, -0.1), (0.0, 0.0, 0.1)])
+    rings_again, _ = check._rings_and_bonds(ring.topology)
+    assert rings_again is check._rings_and_bonds(ring.topology)[0]
 
 
 def _residue_trajectory(residues, bonds=()):

@@ -12,6 +12,7 @@ import glob
 import typing
 import argparse
 import functools
+import weakref
 import collections
 
 import numpy as np
@@ -43,6 +44,7 @@ MIN_RING_SIZE, MAX_RING_SIZE = 3, 8
 MAX_RING_SPAN_NM = 0.5  # farther than this, the periodic box split the ring
 MAX_BOND_LENGTH_NM = 0.3
 PLANE_HEIGHT_EPS_NM = 1e-4
+_rings_and_bonds_cache = weakref.WeakKeyDictionary()
 
 def is_ion(atom) -> bool:
     """If a lone atom has no bonds, assume it's an ion."""
@@ -792,7 +794,15 @@ def check_for_stuck_BD(
     return True
 
 def _rings_and_bonds(topology):
-    """Rings of 3-8 atoms, in cyclic order, and the unique bonds."""
+    """Rings of 3-8 atoms, in cyclic order, and the unique bonds.
+
+    Water rings are omitted. Water bonds stay in the bond list, so a
+    water bond can still be found passing through a solute ring. The
+    result is reused when the same topology object is checked again.
+    """
+    cached = _rings_and_bonds_cache.get(topology)
+    if cached is not None:
+        return cached
     neighbors = [[] for _ in range(topology.n_atoms)]
     bonds = []
     seen = set()
@@ -833,9 +843,14 @@ def _rings_and_bonds(topology):
     rings = {}
     for i, j in bonds:
         cycle = cycle_through(i, j)
-        if cycle is not None and len(cycle) >= MIN_RING_SIZE:
-            rings.setdefault(frozenset(cycle), cycle)
-    return list(rings.values()), bonds
+        if cycle is None or len(cycle) < MIN_RING_SIZE:
+            continue
+        if all(topology.atom(atom).residue.is_water for atom in cycle):
+            continue
+        rings.setdefault(frozenset(cycle), cycle)
+    result = list(rings.values()), bonds
+    _rings_and_bonds_cache[topology] = result
+    return result
 
 def _point_in_polygon(x, y, polygon):
     """Even-odd ray cast. The boundary is not interior."""
@@ -1123,7 +1138,7 @@ def check_pre_simulation_all(
         check_passed_list.append(check_atom_selections_MD_BD(model))
         check_passed_list.append(check_pqr_residues(model))
         check_passed_list.append(check_ring_penetrations(model, mode="pdb"))
-        #check_passed_list.append(check_protein_stereochemistry(model, mode="pdb"))
+        check_passed_list.append(check_protein_stereochemistry(model, mode="pdb"))
     else:
         # Checks for toy systems
         pass
@@ -1190,8 +1205,8 @@ def check_post_simulation_all(
         check_passed_list.append(check_mmvt_in_Voronoi_cell(model))
         check_passed_list.append(check_ring_penetrations(
             model, mode="traj", last_trajectory_only=last_trajectory_only))
-        #check_passed_list.append(check_protein_stereochemistry(
-        #    model, mode="traj", last_trajectory_only=last_trajectory_only))
+        check_passed_list.append(check_protein_stereochemistry(
+            model, mode="traj", last_trajectory_only=last_trajectory_only))
     
     check_passed_list.append(check_for_stuck_BD(model))
     
