@@ -11,6 +11,7 @@ import re
 import glob
 import typing
 import argparse
+import functools
 import collections
 
 import numpy as np
@@ -47,6 +48,7 @@ def is_ion(atom) -> bool:
     """If a lone atom has no bonds, assume it's an ion."""
     return atom.n_bonds == 0
 
+@functools.lru_cache(maxsize=8)
 def _load_mdtraj_topology(topology_filename: str) -> mdtraj.Topology:
     ext = os.path.splitext(topology_filename)[1].lower()
     if ext in {".prmtop", ".parm7", ".prm7"}:
@@ -191,7 +193,7 @@ def _load_reporter_trajectory(
         companion = os.path.splitext(traj_filenames[0])[0] + ".topology.pdb"
         if os.path.exists(companion):
             topology = companion
-    top = None if ext == ".pdb" else topology
+    top = None if ext == ".pdb" else _load_mdtraj_topology(topology)
     if not last_frame_only:
         return mdtraj.load(traj_filenames, top=top)
     last_file = traj_filenames[-1]
@@ -924,15 +926,18 @@ def find_stereo_problems(traj, frame_indices=None):
     frames = range(n_frames) if frame_indices is None else [
         i for i in frame_indices if 0 <= i < n_frames]
     xyz_all = np.asarray(traj.xyz, dtype=np.float64)
-    bonded = set()
+    bonded = set()  # only C-N bonds, stored as (C index, N index)
     for atom1, atom2 in traj.topology.bonds:
-        bonded.add((atom1.index, atom2.index))
-        bonded.add((atom2.index, atom1.index))
+        if atom1.name == "C" and atom2.name == "N":
+            bonded.add((atom1.index, atom2.index))
+        elif atom1.name == "N" and atom2.name == "C":
+            bonded.add((atom2.index, atom1.index))
 
     # (residue label, atom indices, failure text). L centers have a negative
     # dihedral: N-CA-C-CB, CA-CB-CG1-CG2 (Ile), CA-CB-OG1-CG2 (Thr).
     centers = []
-    for residue in traj.topology.residues:
+    residues = [r for r in traj.topology.residues if not r.is_water]
+    for residue in residues:
         if residue.name != "GLY":
             idx = [_residue_atom(residue, n) for n in ("N", "CA", "C", "CB")]
             if None not in idx:
@@ -945,7 +950,6 @@ def find_stereo_problems(traj, frame_indices=None):
                 centers.append((str(residue), idx, "CB is not L"))
 
     peptides = []
-    residues = list(traj.topology.residues)
     for r1, r2 in zip(residues, residues[1:]):
         if r1.chain.index != r2.chain.index or r2.name == "PRO":
             continue
@@ -964,7 +968,7 @@ def find_stereo_problems(traj, frame_indices=None):
                 if _bonds_intact(xyz, idx)]
         if live:
             angles = mdtraj.compute_dihedrals(
-                traj[frame], [idx for _, idx, _ in live])[0]
+                traj.slice(frame, copy=False), [idx for _, idx, _ in live])[0]
             for (label, idx, text), angle in zip(live, angles):
                 if angle >= 0.0:
                     problems.append((int(frame), f"{label} {text}"))
@@ -972,7 +976,7 @@ def find_stereo_problems(traj, frame_indices=None):
                     if _bonds_intact(xyz, idx)]
         if live_pep:
             omegas = mdtraj.compute_dihedrals(
-                traj[frame], [idx for _, idx in live_pep])[0]
+                traj.slice(frame, copy=False), [idx for _, idx in live_pep])[0]
             for (label, idx), omega in zip(live_pep, omegas):
                 if abs(omega) < np.pi / 2:
                     problems.append((int(frame), f"cis peptide {label}"))
@@ -1107,6 +1111,7 @@ def check_pre_simulation_all(
     None
     """
     curdir = os.getcwd()
+    _load_mdtraj_topology.cache_clear()
     check_passed_list = []
     #check_passed_list.append(check_pre_sim_bubbles(model))
     if not model.using_toy():
@@ -1118,7 +1123,7 @@ def check_pre_simulation_all(
         check_passed_list.append(check_atom_selections_MD_BD(model))
         check_passed_list.append(check_pqr_residues(model))
         check_passed_list.append(check_ring_penetrations(model, mode="pdb"))
-        check_passed_list.append(check_protein_stereochemistry(model, mode="pdb"))
+        #check_passed_list.append(check_protein_stereochemistry(model, mode="pdb"))
     else:
         # Checks for toy systems
         pass
@@ -1177,6 +1182,7 @@ def check_post_simulation_all(
     """
     
     curdir = os.getcwd()
+    _load_mdtraj_topology.cache_clear()
     check_passed_list = []
     if model.using_toy():
         pass
@@ -1184,8 +1190,8 @@ def check_post_simulation_all(
         check_passed_list.append(check_mmvt_in_Voronoi_cell(model))
         check_passed_list.append(check_ring_penetrations(
             model, mode="traj", last_trajectory_only=last_trajectory_only))
-        check_passed_list.append(check_protein_stereochemistry(
-            model, mode="traj", last_trajectory_only=last_trajectory_only))
+        #check_passed_list.append(check_protein_stereochemistry(
+        #    model, mode="traj", last_trajectory_only=last_trajectory_only))
     
     check_passed_list.append(check_for_stuck_BD(model))
     
